@@ -6,7 +6,7 @@ import type { EnvRuntime } from '../core/runtime.js';
  *
  * Request is typed loosely so peer `firebase-functions` versions do not conflict.
  */
-export function createWithAppEnvV2(runtime: EnvRuntime) {
+export function createWithAppEnvV2<TEnv extends string>(runtime: EnvRuntime<TEnv>) {
   return function withAppEnv<TData = unknown, TResult = unknown>(
     handler: (request: any) => Promise<TResult> | TResult,
   ): (request: any) => Promise<TResult> {

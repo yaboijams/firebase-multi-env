@@ -9,7 +9,11 @@ import {
   parseProjectEnvs,
   parseProvisionArgs,
 } from '../../bin/lib/provision.mjs';
-import { parseParityArgs, buildParityFiles } from '../../bin/lib/parity.mjs';
+import {
+  parseParityArgs,
+  buildParityFiles,
+  syncUsersAcrossProjects,
+} from '../../bin/lib/parity.mjs';
 import { assertClientProjectId } from '../../src/client/createClient.js';
 
 describe('skeleton', () => {
@@ -131,5 +135,44 @@ describe('assertClientProjectId', () => {
         { qual: 'app-qual' },
       ),
     ).toThrow(/expects "app-qual"/);
+  });
+});
+
+describe('syncUsersAcrossProjects', () => {
+  it('uses modular admin (getApps/initializeApp/getAuth) and creates missing users', async () => {
+    const apps: Array<{ name: string; options: { projectId: string } }> = [];
+    const existing = new Map([['old@x.com', { uid: 'u-old' }]]);
+    const admin = {
+      getApps: () => apps,
+      initializeApp: (options: { projectId: string }, name: string) => {
+        const app = { name, options };
+        apps.push(app);
+        return app;
+      },
+      getAuth: () => ({
+        getUserByEmail: async (email: string) => {
+          const user = existing.get(email);
+          if (!user) throw Object.assign(new Error('missing'), { code: 'auth/user-not-found' });
+          return user;
+        },
+        createUser: async ({ email }: { email: string }) => {
+          const user = { uid: `u-${email}` };
+          existing.set(email, user);
+          return user;
+        },
+      }),
+    };
+
+    const results = await syncUsersAcrossProjects({
+      admin: admin as never,
+      emails: ['old@x.com', 'new@x.com'],
+      targets: [{ name: 'qual', projectId: 'app-qual' }],
+    });
+
+    expect(apps).toEqual([{ name: 'sync-app-qual', options: { projectId: 'app-qual' } }]);
+    expect(results.map((r: { email: string; created: boolean }) => [r.email, r.created])).toEqual([
+      ['old@x.com', false],
+      ['new@x.com', true],
+    ]);
   });
 });

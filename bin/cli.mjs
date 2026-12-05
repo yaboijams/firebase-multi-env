@@ -68,16 +68,23 @@ Provision options:
 `);
 }
 
+/**
+ * Modular firebase-admin entry points (`firebase-admin/app` + `/auth`).
+ * The namespaced `admin.auth()` API was removed in firebase-admin 14.
+ */
 function loadFirebaseAdmin() {
-  const attempts = [
-    () => createRequire(pathToFileURL(join(process.cwd(), 'package.json')).href)('firebase-admin'),
-    () => createRequire(pathToFileURL(join(process.cwd(), 'apps/functions/package.json')).href)('firebase-admin'),
-    () => createRequire(import.meta.url)('firebase-admin'),
+  const requirers = [
+    () => createRequire(pathToFileURL(join(process.cwd(), 'package.json')).href),
+    () => createRequire(pathToFileURL(join(process.cwd(), 'apps/functions/package.json')).href),
+    () => createRequire(import.meta.url),
   ];
 
-  for (const attempt of attempts) {
+  for (const requirer of requirers) {
     try {
-      return attempt();
+      const require = requirer();
+      const { initializeApp, getApps } = require('firebase-admin/app');
+      const { getAuth } = require('firebase-admin/auth');
+      return { initializeApp, getApps, getAuth };
     } catch {
       // try next
     }
@@ -120,11 +127,8 @@ async function grantEnv(args) {
 
   const admin = loadFirebaseAdmin();
 
-  if (!admin.apps.length) {
-    admin.initializeApp({ projectId });
-  }
-
-  const auth = admin.auth();
+  const app = admin.getApps()[0] ?? admin.initializeApp({ projectId });
+  const auth = admin.getAuth(app);
   const user = await auth.getUserByEmail(email);
   const existing = { ...(user.customClaims || {}) };
   const current = Array.isArray(existing[claim])

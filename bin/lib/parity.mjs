@@ -199,7 +199,11 @@ export function parseSyncUsersArgs(args) {
 /**
  * Ensure emails exist in each target project's Auth.
  * @param {object} options
- * @param {typeof import('firebase-admin')} options.admin
+ * @param {{
+ *   initializeApp: typeof import('firebase-admin/app').initializeApp,
+ *   getApps: typeof import('firebase-admin/app').getApps,
+ *   getAuth: typeof import('firebase-admin/auth').getAuth,
+ * }} options.admin
  * @param {string[]} options.emails
  * @param {Array<{ name: string, projectId: string }>} options.targets
  * @param {boolean} [options.create]
@@ -215,13 +219,9 @@ export async function syncUsersAcrossProjects({
 
   for (const target of targets) {
     const appName = `sync-${target.projectId}`;
-    let app;
-    try {
-      app = admin.app(appName);
-    } catch {
-      app = admin.initializeApp({ projectId: target.projectId }, appName);
-    }
-    const auth = app.auth();
+    const app = admin.getApps().find((existing) => existing.name === appName)
+      ?? admin.initializeApp({ projectId: target.projectId }, appName);
+    const auth = admin.getAuth(app);
 
     for (const email of emails) {
       let user;

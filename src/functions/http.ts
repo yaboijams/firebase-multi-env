@@ -89,8 +89,8 @@ async function resolveAuth(req: any, verifyIdToken: boolean): Promise<AuthLike> 
  * For gated environments on raw HTTP, pass `{ verifyIdToken: true }` so
  * Bearer ID tokens are verified before claim checks run.
  */
-export function createWithAppEnvHttp(
-  runtime: EnvRuntime,
+export function createWithAppEnvHttp<TEnv extends string>(
+  runtime: EnvRuntime<TEnv>,
   options: WithAppEnvHttpOptions = {},
 ) {
   const verifyIdToken = options.verifyIdToken ?? runtime.config.allowNativeClients;

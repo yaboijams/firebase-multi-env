@@ -57,7 +57,7 @@ function openFirestore(
  * When `requireRequestContext` is enabled (default for pinned isolation),
  * calling getDb() outside a withAppEnv* wrapper throws.
  */
-export function createGetDb(runtime: EnvRuntime): () => Firestore {
+export function createGetDb<TEnv extends string>(runtime: EnvRuntime<TEnv>): () => Firestore {
   const dbByDatabaseId: DbCache = new Map();
 
   return function getDb(): Firestore {
