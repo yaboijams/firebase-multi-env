@@ -390,6 +390,39 @@ export function createEnvRuntime<
     throw error;
   }
 
+  /** Origin-less request (native app / server): the verified ID token is the gate. */
+  function resolveNativeEnv(hint: AppEnvironment | null, context: EnvRequestContext): RuntimeEnv {
+    if (!context.auth?.uid) {
+      return reject(
+        null,
+        context,
+        'Requests without an Origin header must include a verified Firebase ID token.',
+        'unauthenticated',
+      );
+    }
+
+    try {
+      const hinted = resolveHintedEnv(hint);
+      const def = normalized.environments[hinted.appEnv];
+      if (normalized.isolationMode === 'projects') {
+        const audience = context.auth.token?.aud;
+        if (!def?.projectId || audience !== def.projectId) {
+          return reject(
+            null,
+            context,
+            `ID token was not issued for project "${def?.projectId ?? 'unknown'}".`,
+            'permission-denied',
+          );
+        }
+      }
+      requireEnvAccess(hinted.appEnv, context);
+      const env = buildEnv(hinted.appEnv);
+      return succeed(env, null, context, 'native', Boolean(def?.requireClaim));
+    } catch (error) {
+      return auditHttpsFailure(null, context, error);
+    }
+  }
+
   function resolveRequestEnv(clientEnv: unknown, context: EnvRequestContext): RuntimeEnv {
     const originResult = originFromContext(context, normalized.allowRefererFallback);
     if (!originResult.ok) {
@@ -423,7 +456,10 @@ export function createEnvRuntime<
     // Localhost / emulator / missing Origin → client hint / pinned / public.
     if (emulator || local || !origin) {
       if (!origin && !emulator && !local && normalized.rejectUnknownOrigin) {
-        return reject(origin, context, 'Missing Origin header for hosted request.');
+        if (!normalized.allowNativeClients) {
+          return reject(origin, context, 'Missing Origin header for hosted request.');
+        }
+        return resolveNativeEnv(hint, context);
       }
 
       try {

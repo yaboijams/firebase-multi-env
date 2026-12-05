@@ -83,7 +83,7 @@ export const appEnvRuntime = createEnvRuntime({
 
 Pinned defaults:
 
-- Unknown / missing hosted Origin → **reject** (`rejectUnknownOrigin: true`)
+- Unknown / missing hosted Origin → **reject** (`rejectUnknownOrigin: true`). Native apps send no Origin: set `allowNativeClients: true` to accept origin-less requests that carry a verified ID token (in `projects` mode the token must be issued for the pinned project)
 - `getDb()` / `getRuntimeEnv()` outside a request wrapper → **throw**
 - Referer fallback → **off** (`allowRefererFallback: false`)
 - Emulator host env vars on a real deploy → **refuse**
@@ -129,6 +129,17 @@ export const api = onRequest({ secrets: secrets.params }, (req, res) => {
 ```
 
 Local: set `STRIPE_SECRET` (or an alias) in `functions/config/<env>/.env`. Cloud: mount `secrets.params`. Details: `templates/secrets-per-env.md`.
+
+Using the [`config`](https://www.npmjs.com/package/config) package instead of `.env`? Pass the instance and give each secret a `configKey`; lookup order is `process.env` → config → Secret Manager:
+
+```ts
+import config from 'config';
+
+const secrets = createSecrets(
+  [{ name: 'STRIPE_SECRET', configKey: 'stripe.secretKey' }], // from config/local.json
+  { config },
+);
+```
 
 Optional local hardening without pinning (not for Cloud deploys):
 
@@ -282,6 +293,8 @@ export const api = onRequest(withHttp(async (req, res) => {
 ```
 
 Localhost hints: `x-app-env` header or `?appEnv=`.
+
+iOS / Android clients: create the runtime with `allowNativeClients: true` and send `Authorization: Bearer <idToken>`. The wrapper then verifies tokens by default, and origin-less requests without one get a 401.
 
 ## Web client
 

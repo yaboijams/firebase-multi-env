@@ -128,6 +128,24 @@ describe('createWithAppEnvHttp', () => {
     );
   });
 
+  it('verifies tokens by default for native clients and rejects origin-less requests without one', async () => {
+    const runtime = createEnvRuntime(pinnedConfig('qual', { allowNativeClients: true }));
+    const withHttp = createWithAppEnvHttp(runtime);
+
+    const res = mockResponse();
+    const result = await withHttp(async (incoming) => {
+      expect(runtime.getEnvTag()).toBe('qual');
+      expect(incoming.auth?.uid).toBe('verified-user');
+      return 'native';
+    })({ headers: { authorization: 'Bearer good-token' } }, res);
+    expect(result).toBe('native');
+    expect(res.status).not.toHaveBeenCalled();
+
+    const anonymous = mockResponse();
+    await withHttp(async () => 'never')({ headers: {} }, anonymous);
+    expect(anonymous.status).toHaveBeenCalledWith(401);
+  });
+
   it('verifies bearer ID tokens when verifyIdToken is enabled', async () => {
     const runtime = createEnvRuntime(multiEnvConfig);
     const withHttp = createWithAppEnvHttp(runtime, { verifyIdToken: true });

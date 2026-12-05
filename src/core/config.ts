@@ -25,6 +25,7 @@ export type NormalizedEnvConfig = {
   pinnedEnvironment: string | null;
   allowUnpinnedCloudDeploy: boolean;
   rejectUnknownOrigin: boolean;
+  allowNativeClients: boolean;
   requireRequestContext: boolean;
   allowRefererFallback: boolean;
   refuseEmulatorEnvOutsideEmulator: boolean;
@@ -353,6 +354,7 @@ export function normalizeEnvConfig<
     pinnedEnvironment,
     allowUnpinnedCloudDeploy,
     rejectUnknownOrigin,
+    allowNativeClients: config.allowNativeClients ?? false,
     requireRequestContext,
     allowRefererFallback,
     refuseEmulatorEnvOutsideEmulator,
