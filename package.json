@@ -76,11 +76,15 @@
     ]
   },
   "peerDependencies": {
+    "config": ">=3",
     "firebase": ">=10",
     "firebase-admin": ">=11",
     "firebase-functions": ">=4"
   },
   "peerDependenciesMeta": {
+    "config": {
+      "optional": true
+    },
     "firebase": {
       "optional": true
     },

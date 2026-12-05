@@ -18,5 +18,7 @@ export {
   secretResourceId,
   type SecretSpec,
   type SecretsBundle,
+  type ConfigLike,
+  type CreateSecretsOptions,
 } from './secrets.js';
 export type { WithAppEnvHttpOptions } from '../functions/http.js';

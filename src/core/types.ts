@@ -42,7 +42,8 @@ export type EnvResolveSource =
   | 'hint'
   | 'process'
   | 'public'
-  | 'pinned';
+  | 'pinned'
+  | 'native';
 
 /**
  * Audit event for environment resolution.
@@ -116,6 +117,15 @@ export type EnvRuntimeConfig<
    * Defaults to `true` when `pinned` is true, otherwise `false`.
    */
   rejectUnknownOrigin?: boolean;
+  /**
+   * Accept requests with no Origin header (iOS / Android / server-to-server) when
+   * `rejectUnknownOrigin` is on, provided they carry a verified Firebase ID token.
+   * The env comes from the pin (or client hint when unpinned), and in `projects`
+   * mode the token audience must equal that env's `projectId`.
+   * Hosted requests with an unrecognized Origin are still rejected.
+   * @default false
+   */
+  allowNativeClients?: boolean;
   /**
    * When true, `getRuntimeEnv()` / `getDb()` throw outside an active request ALS store
    * instead of silently resolving process/public defaults.

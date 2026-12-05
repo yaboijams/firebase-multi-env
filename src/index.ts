@@ -18,6 +18,8 @@ export {
   secretResourceId,
   type SecretSpec,
   type SecretsBundle,
+  type ConfigLike,
+  type CreateSecretsOptions,
 } from './server/secrets.js';
 export { createWithAppEnvV1 } from './functions/v1.js';
 export { createWithAppEnvV2 } from './functions/v2.js';

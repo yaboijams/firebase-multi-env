@@ -8,7 +8,7 @@ export type WithAppEnvHttpOptions = {
   /**
    * Verify `Authorization: Bearer <idToken>` with Admin Auth when `req.auth` is absent.
    * Recommended for raw `onRequest` handlers (Firebase does not populate auth by default).
-   * @default false
+   * @default runtime `allowNativeClients` (native requests need a verified token)
    */
   verifyIdToken?: boolean;
 };
@@ -93,7 +93,7 @@ export function createWithAppEnvHttp(
   runtime: EnvRuntime,
   options: WithAppEnvHttpOptions = {},
 ) {
-  const verifyIdToken = options.verifyIdToken ?? false;
+  const verifyIdToken = options.verifyIdToken ?? runtime.config.allowNativeClients;
 
   return function withAppEnvHttp<TResult = unknown>(
     handler: (req: any, res: any) => Promise<TResult> | TResult,

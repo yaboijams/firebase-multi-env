@@ -55,7 +55,8 @@ export const api = onRequest(
 );
 ```
 
-Locally, set `STRIPE_SECRET` (or an `envKeys` alias) in `functions/config/<env>/.env`.
+Locally, set `STRIPE_SECRET` (or an `envKeys` alias) in `functions/config/<env>/.env`,
+or use the `config` package: `createSecrets([{ name: 'STRIPE_SECRET', configKey: 'stripe.secretKey' }], { config })`.
 On Cloud, mount `secrets.params` so Firebase injects Secret Manager values.
 
 ## Checklist

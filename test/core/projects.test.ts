@@ -61,4 +61,59 @@ describe('projects isolation mode', () => {
       });
     }
   });
+
+  describe('allowNativeClients', () => {
+    const nativeConfig = { ...projectsConfig, allowNativeClients: true };
+    const nativeContext = (aud?: string) => ({
+      auth: { uid: 'user-1', token: aud ? { aud } : {} },
+    });
+
+    it('still rejects missing Origin by default', () => {
+      const runtime = createEnvRuntime(projectsConfig);
+      expect(() => runtime.resolveRequestEnv(undefined, nativeContext('app-qual')))
+        .toThrow(/Missing Origin/);
+    });
+
+    it('accepts a token issued for the pinned project', () => {
+      const runtime = createEnvRuntime(nativeConfig);
+      const env = runtime.resolveRequestEnv(undefined, nativeContext('app-qual'));
+      expect(env).toMatchObject({ appEnv: 'qual', projectId: 'app-qual' });
+    });
+
+    it('rejects origin-less requests without auth', () => {
+      const runtime = createEnvRuntime(nativeConfig);
+      try {
+        runtime.resolveRequestEnv(undefined, {});
+        expect.unreachable();
+      } catch (error) {
+        expect(error).toMatchObject({ code: 'unauthenticated' });
+      }
+    });
+
+    it('rejects tokens issued for another project', () => {
+      const runtime = createEnvRuntime(nativeConfig);
+      for (const context of [nativeContext('app-prod'), nativeContext()]) {
+        try {
+          runtime.resolveRequestEnv(undefined, context);
+          expect.unreachable();
+        } catch (error) {
+          expect(error).toMatchObject({ code: 'permission-denied' });
+        }
+      }
+    });
+
+    it('rejects a client hint for another env', () => {
+      const runtime = createEnvRuntime(nativeConfig);
+      expect(() => runtime.resolveRequestEnv('production', nativeContext('app-qual')))
+        .toThrow(/pinned to "qual"/);
+    });
+
+    it('still rejects unrecognized hosted origins', () => {
+      const runtime = createEnvRuntime(nativeConfig);
+      expect(() => runtime.resolveRequestEnv(undefined, {
+        ...nativeContext('app-qual'),
+        rawRequest: { headers: { origin: 'https://evil.example.com' } },
+      })).toThrow(/Unrecognized Origin/);
+    });
+  });
 });

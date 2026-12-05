@@ -44,6 +44,27 @@ describe('createSecrets', () => {
     expect(secrets.get('STRIPE_SECRET')).toBe('sk_test_alias');
   });
 
+  it('reads configKey from a node-config instance after process.env', () => {
+    const values: Record<string, unknown> = { 'stripe.secretKey': 'sk_test_config', 'stripe.empty': '' };
+    const config = {
+      has: (path: string) => path in values,
+      get: (path: string) => values[path],
+    };
+    const secrets = createSecrets(
+      [
+        { name: 'STRIPE_SECRET', configKey: 'stripe.secretKey' },
+        { name: 'STRIPE_SECRET_QUAL', configKey: 'stripe.empty' },
+      ],
+      { config },
+    );
+
+    expect(secrets.get('STRIPE_SECRET')).toBe('sk_test_config');
+    expect(() => secrets.require('STRIPE_SECRET_QUAL')).toThrow(/"stripe.empty" in config/);
+
+    process.env.STRIPE_SECRET = 'sk_test_from_env';
+    expect(secrets.get('STRIPE_SECRET')).toBe('sk_test_from_env');
+  });
+
   it('require throws when missing', () => {
     const secrets = createSecrets(['STRIPE_SECRET']);
     expect(() => secrets.require('STRIPE_SECRET')).toThrow(/Missing secret "STRIPE_SECRET"/);
