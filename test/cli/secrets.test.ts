@@ -5,6 +5,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   loadSecretsContext,
+  matchingEnvs,
   normalizeSecretValue,
   parseSecretsArgs,
   promptHidden,
@@ -133,6 +134,11 @@ describe('parseSecretsArgs', () => {
     });
   });
 
+  it('parses --only', () => {
+    expect(parseSecretsArgs(['set', 'X', '--envs', ENVS, '--only', 'qual, cert']).only).toEqual(['qual', 'cert']);
+    expect(parseSecretsArgs(['status', '--envs', ENVS]).only).toEqual([]);
+  });
+
   it('rejects bad input', () => {
     expect(() => parseSecretsArgs([])).toThrow(/Usage/);
     expect(() => parseSecretsArgs(['set', 'X'])).toThrow(/--envs/);
@@ -140,7 +146,66 @@ describe('parseSecretsArgs', () => {
   });
 });
 
+describe('--only', () => {
+  it('limits the envs', () => {
+    const root = makeRepo();
+    const ctx = loadSecretsContext({ envsRaw: ENVS, targetRoot: root, skeletonPath: 'multi-env/skeleton.json', only: ['qual'] });
+    expect(ctx.envs.map((e) => e.name)).toEqual(['qual']);
+    expect(ctx.envs[0].saId).toBe('fn-qual');
+  });
+
+  it('rejects envs that are not in --envs', () => {
+    const root = makeRepo();
+    expect(() =>
+      loadSecretsContext({ envsRaw: ENVS, targetRoot: root, skeletonPath: 'multi-env/skeleton.json', only: ['cert', 'qual'] }),
+    ).toThrow(/--only lists cert, which is not in --envs \(production, qual\)/);
+    expect(() =>
+      loadSecretsContext({ envsRaw: ENVS, targetRoot: root, skeletonPath: 'multi-env/skeleton.json', only: ['a', 'b'] }),
+    ).toThrow(/a, b, which are not/);
+  });
+
+  it('writes only the chosen env', async () => {
+    const root = makeRepo();
+    const { run, calls } = fakeGcloud(new Set());
+    const ctx = loadSecretsContext({ envsRaw: ENVS, targetRoot: root, skeletonPath: 'multi-env/skeleton.json', only: ['qual'] });
+    await setSecret({ name: 'SMTP_PASSWORD', context: ctx, readValue: async () => 'q', run, log: () => {} });
+    expect(calls.every((c) => c.args.includes('--project=app-qual'))).toBe(true);
+  });
+});
+
+describe('matchingEnvs', () => {
+  it('groups envs that share a value', () => {
+    expect(
+      matchingEnvs([
+        { env: 'production', value: 'a' },
+        { env: 'qual', value: 'b' },
+        { env: 'cert', value: 'a' },
+      ]),
+    ).toEqual([['production', 'cert']]);
+    expect(matchingEnvs([{ env: 'production', value: 'a' }, { env: 'qual', value: 'b' }])).toEqual([]);
+  });
+});
+
 describe('setSecret', () => {
+  it('refuses the same value in several envs without --same, before writing anything', async () => {
+    const root = makeRepo();
+    const { run, calls } = fakeGcloud(new Set());
+    await expect(
+      setSecret({ name: 'SMTP_PASSWORD', context: context(root), readValue: async () => 'copied\n', run, log: () => {} }),
+    ).rejects.toThrow(/production and qual got the same value for SMTP_PASSWORD\. Nothing was written\. .*--same/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('checks every value before the first write', async () => {
+    const root = makeRepo();
+    const { run, calls } = fakeGcloud(new Set());
+    const answers = ['prod-value', ''];
+    await expect(
+      setSecret({ name: 'SMTP_PASSWORD', context: context(root), readValue: async () => answers.shift()!, run, log: () => {} }),
+    ).rejects.toThrow(/Empty value for qual\. Nothing was written/);
+    expect(calls).toHaveLength(0);
+  });
+
   it('creates missing secrets, updates existing ones and pipes values on stdin', async () => {
     const root = makeRepo();
     const { run, calls } = fakeGcloud(new Set(['app-prod/prod-SMTP_PASSWORD']));
@@ -223,7 +288,7 @@ describe('setSecret', () => {
     const root = makeRepo();
     const failing = fakeGcloud(new Set(), { failWrite: true });
     await expect(
-      setSecret({ name: 'SMTP_PASSWORD', context: context(root), readValue: async () => 'v', run: failing.run, log: () => {} }),
+      setSecret({ name: 'SMTP_PASSWORD', context: context(root), readValue: async () => 'v', same: true, run: failing.run, log: () => {} }),
     ).rejects.toThrow(/Could not write prod-SMTP_PASSWORD in app-prod: PERMISSION_DENIED/);
 
     const noGrant = fakeGcloud(new Set(), { failGrant: true });
@@ -232,6 +297,7 @@ describe('setSecret', () => {
       name: 'SMTP_PASSWORD',
       context: context(root),
       readValue: async () => 'v',
+      same: true,
       run: noGrant.run,
       log: (line) => log.push(line),
     });
@@ -254,6 +320,7 @@ describe('secretsStatus', () => {
           { env: 'production', projectId: 'app-prod', secretId: 'SMTP_PASSWORD', state: 'set' },
           { env: 'qual', projectId: 'app-qual', secretId: 'SMTP_PASSWORD', state: 'placeholder' },
         ],
+        sameValue: [],
       },
       {
         name: 'API_KEY',
@@ -261,8 +328,20 @@ describe('secretsStatus', () => {
           { env: 'production', projectId: 'app-prod', secretId: 'API_KEY', state: 'set' },
           { env: 'qual', projectId: 'app-qual', secretId: 'API_KEY', state: 'missing' },
         ],
+        sameValue: [],
       },
     ]);
+  });
+
+  it('flags envs holding the same value without returning it', () => {
+    const root = makeRepo({ secrets: ['VERTEBR_API_KEY'] });
+    const { run } = fakeGcloud(
+      new Set(['app-prod/prod-VERTEBR_API_KEY', 'app-qual/qual-VERTEBR_API_KEY']),
+      { values: { 'app-prod/prod-VERTEBR_API_KEY': 'prod-key', 'app-qual/qual-VERTEBR_API_KEY': 'prod-key' } },
+    );
+    const [row] = secretsStatus({ context: context(root), run });
+    expect(row.sameValue).toEqual([['production', 'qual']]);
+    expect(JSON.stringify(row)).not.toContain('prod-key');
   });
 });
 

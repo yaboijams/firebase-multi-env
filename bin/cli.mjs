@@ -52,8 +52,8 @@ function printHelp() {
   firebase-multi-env provision --mode projects --envs name:projectId,... [--billing-account <id>]
   firebase-multi-env parity [iam|auth-config|all] --envs name:projectId,... [options]
   firebase-multi-env sync-users --emails a@x,b@y --envs name:projectId,... [--no-create]
-  firebase-multi-env secrets set <NAME> --envs name:projectId,... [--same]
-  firebase-multi-env secrets status --envs name:projectId,...
+  firebase-multi-env secrets set <NAME> --envs name:projectId,... [--only env,...] [--same]
+  firebase-multi-env secrets status --envs name:projectId,... [--only env,...]
 
 Examples:
   firebase-multi-env grant-env qual you@example.com
@@ -72,7 +72,9 @@ Secrets options (projects mode):
   set <NAME>                  NAME must be listed in skeleton.secrets
                               Asks for each env's value with hidden input
   --same                      Ask once and use the value for every env
+                              (without it, matching values across envs are refused)
                               (piped stdin needs --same when there are several envs)
+  --only <env,...>            Limit the run to these envs (e.g. rotate qual only)
   --skeleton <path>           Default multi-env/skeleton.json
   --dir <path>                Repo root
                               Ids are prefix-NAME (prod-NAME) unless skeleton "secretNaming": "plain"
@@ -378,6 +380,9 @@ async function secrets(args) {
       for (const env of row.envs) {
         if (env.state !== 'set') complete = false;
         console.log(`  ${env.env} (${env.projectId}) ${env.secretId}: ${labels[env.state]}`);
+      }
+      for (const group of row.sameValue) {
+        console.log(`  Warning: ${group.join(' and ')} have the same value. Fine if intended (e.g. one shared mailbox).`);
       }
     }
     if (!complete) process.exitCode = 1;

@@ -119,7 +119,7 @@ npx firebase-multi-env secrets set STRIPE_SECRET --envs production:my-app-prod,q
 npx firebase-multi-env secrets status --envs production:my-app-prod,qual:my-app-qual
 ```
 
-`set` refuses names that aren't in the skeleton. `status` shows each secret as set, placeholder or missing per env, and exits 1 if any aren't set.
+`set` refuses names that aren't in the skeleton, and refuses the same value in several envs (so a prod key can't be pasted into qual by accident) unless you pass `--same`. It reads every value before writing any. `--only qual` limits a run to some envs, e.g. to rotate one key. `status` shows each secret as set, placeholder or missing per env, warns when envs share a value, and exits 1 if any aren't set.
 
 Secret ids are `prod-STRIPE_SECRET` / `qual-STRIPE_SECRET` (read in code with `secretResourceId(functionPrefixForEnv(env), 'STRIPE_SECRET')`). In projects mode, where each env has its own project, set `"secretNaming": "plain"` in the skeleton to use the bare `STRIPE_SECRET` instead. Read them with:
 

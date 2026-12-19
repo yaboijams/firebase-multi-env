@@ -7,6 +7,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { loadProjectSkeleton, resolveSaId } from './skeleton.mjs';
 import { parseProjectEnvs, projectSecretId, usesSecretPrefix } from './provision.mjs';
@@ -83,12 +84,12 @@ export function parseSecretsArgs(args) {
   if (action !== 'set' && action !== 'status') {
     throw new Error(
       'Usage:\n'
-        + '  firebase-multi-env secrets set <NAME> --envs name:projectId,... [--same]\n'
-        + '  firebase-multi-env secrets status --envs name:projectId,...',
+        + '  firebase-multi-env secrets set <NAME> --envs name:projectId,... [--only env,...] [--same]\n'
+        + '  firebase-multi-env secrets status --envs name:projectId,... [--only env,...]',
     );
   }
 
-  const valueFlags = new Set(['--envs', '--skeleton', '--dir']);
+  const valueFlags = new Set(['--envs', '--skeleton', '--dir', '--only']);
   const flag = (name) => {
     const idx = rest.indexOf(name);
     return idx >= 0 ? rest[idx + 1] ?? null : null;
@@ -114,20 +115,53 @@ export function parseSecretsArgs(args) {
     skeletonPath: flag('--skeleton') || 'multi-env/skeleton.json',
     targetRoot: flag('--dir') || process.cwd(),
     same: rest.includes('--same'),
+    only: (flag('--only') ?? '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
   };
 }
 
 /**
- * Resolve the envs + naming for a repo.
- * @param {{ envsRaw: string, targetRoot: string, skeletonPath: string }} options
+ * Resolve the envs + naming for a repo. `only` limits the run to some envs.
+ * @param {{ envsRaw: string, targetRoot: string, skeletonPath: string, only?: string[] }} options
  */
-export function loadSecretsContext({ envsRaw, targetRoot, skeletonPath }) {
+export function loadSecretsContext({ envsRaw, targetRoot, skeletonPath, only = [] }) {
   const skeleton = loadProjectSkeleton(targetRoot, skeletonPath);
-  const envs = parseProjectEnvs(envsRaw).map((env) => ({
-    ...env,
-    saId: resolveSaId(skeleton.runtimeSa.idPattern, env.name),
-  }));
+  const all = parseProjectEnvs(envsRaw);
+  const unknown = only.filter((name) => !all.some((env) => env.name === name));
+  if (unknown.length > 0) {
+    throw new Error(
+      `--only lists ${unknown.join(', ')}, which ${unknown.length === 1 ? 'is' : 'are'} not in --envs (${all.map((e) => e.name).join(', ')}).`,
+    );
+  }
+  const envs = all
+    .filter((env) => only.length === 0 || only.includes(env.name))
+    .map((env) => ({ ...env, saId: resolveSaId(skeleton.runtimeSa.idPattern, env.name) }));
   return { skeleton, envs, prefixed: usesSecretPrefix(skeleton) };
+}
+
+/**
+ * Fingerprint used to compare values across envs without keeping them around.
+ * @param {string} value
+ */
+function fingerprint(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+/**
+ * Groups of env names that hold the same value.
+ * @param {Array<{ env: string, value: string }>} entries
+ * @returns {string[][]}
+ */
+export function matchingEnvs(entries) {
+  /** @type {Map<string, string[]>} */
+  const groups = new Map();
+  for (const { env, value } of entries) {
+    const key = fingerprint(value);
+    groups.set(key, [...(groups.get(key) ?? []), env]);
+  }
+  return [...groups.values()].filter((group) => group.length > 1);
 }
 
 /**
@@ -155,24 +189,37 @@ export async function setSecret({
     );
   }
 
-  let shared = null;
+  // Read every value before writing any, so a mistake stops the whole run.
+  /** @type {Array<{ env: (typeof envs)[number], value: string }>} */
+  const entries = [];
   if (same) {
-    shared = normalizeSecretValue(await readValue(`Value for ${name} (all envs): `));
+    const shared = normalizeSecretValue(await readValue(`Value for ${name} (${envs.map((e) => e.name).join(', ')}): `));
     if (!shared) throw new Error('Empty value. Nothing was written.');
+    for (const env of envs) entries.push({ env, value: shared });
+  } else {
+    for (const env of envs) {
+      const value = normalizeSecretValue(
+        await readValue(`Value for ${name} in ${env.name} (${env.projectId}): `),
+      );
+      if (!value) {
+        throw new Error(`Empty value for ${env.name}. Nothing was written.`);
+      }
+      entries.push({ env, value });
+    }
+    const matches = matchingEnvs(entries.map((entry) => ({ env: entry.env.name, value: entry.value })));
+    if (matches.length > 0) {
+      throw new Error(
+        `${matches.map((group) => group.join(' and ')).join('; ')} got the same value for ${name}. `
+          + 'Nothing was written. If that is intended, run again with --same.',
+      );
+    }
   }
 
   /** @type {Array<{ env: string, projectId: string, secretId: string, created: boolean, accessGranted: boolean }>} */
   const results = [];
 
-  for (const env of envs) {
+  for (const { env, value } of entries) {
     const secretId = projectSecretId(env.name, name, prefixed);
-    const value = shared ?? normalizeSecretValue(
-      await readValue(`Value for ${name} in ${env.name} (${env.projectId}): `),
-    );
-    if (!value) {
-      throw new Error(`Empty value for ${env.name}. Stopped before writing it.`);
-    }
-
     const exists = run(['secrets', 'describe', secretId, `--project=${env.projectId}`]).status === 0;
     const write = exists
       ? run(['secrets', 'versions', 'add', secretId, `--project=${env.projectId}`, '--data-file=-'], value)
@@ -209,27 +256,37 @@ export async function setSecret({
 
 /**
  * Report which skeleton secrets are set in each env (names only, never values).
- * The latest value is read into memory only to spot provision placeholders.
+ * Latest values are read into memory only to spot provision placeholders and
+ * envs that share a value; only a hash is kept for the comparison.
  * @param {object} options
  * @param {ReturnType<typeof loadSecretsContext>} options.context
  * @param {GcloudRunner} [options.run]
- * @returns {Array<{ name: string, envs: Array<{ env: string, projectId: string, secretId: string, state: 'set' | 'placeholder' | 'missing' }> }>}
+ * @returns {Array<{
+ *   name: string,
+ *   envs: Array<{ env: string, projectId: string, secretId: string, state: 'set' | 'placeholder' | 'missing' }>,
+ *   sameValue: string[][],
+ * }>}
  */
 export function secretsStatus({ context, run = runGcloud }) {
   const { skeleton, envs, prefixed } = context;
-  return skeleton.secrets.map((name) => ({
-    name,
-    envs: envs.map((env) => {
+  return skeleton.secrets.map((name) => {
+    /** @type {Array<{ env: string, value: string }>} */
+    const values = [];
+    const rows = envs.map((env) => {
       const secretId = projectSecretId(env.name, name, prefixed);
       const result = run(
         ['secrets', 'versions', 'access', 'latest', `--secret=${secretId}`, `--project=${env.projectId}`],
         undefined,
         { capture: true },
       );
-      const state = result.status !== 0
-        ? 'missing'
-        : (result.stdout ?? '').startsWith(PLACEHOLDER_PREFIX) ? 'placeholder' : 'set';
+      const stdout = result.stdout ?? '';
+      /** @type {'set' | 'placeholder' | 'missing'} */
+      let state = 'set';
+      if (result.status !== 0) state = 'missing';
+      else if (stdout.startsWith(PLACEHOLDER_PREFIX)) state = 'placeholder';
+      if (state === 'set') values.push({ env: env.name, value: fingerprint(stdout) });
       return { env: env.name, projectId: env.projectId, secretId, state };
-    }),
-  }));
+    });
+    return { name, envs: rows, sameValue: matchingEnvs(values) };
+  });
 }

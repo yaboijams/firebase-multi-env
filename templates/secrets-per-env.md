@@ -31,8 +31,9 @@ npx firebase-multi-env secrets set STRIPE_SECRET --envs production:my-app-prod,q
 npx firebase-multi-env secrets status --envs production:my-app-prod,qual:my-app-qual
 ```
 
-`set` asks for each env's value with hidden input (`--same` to reuse one value), creates the
-secret where missing and grants the env's runtime SA access.
+`set` asks for each env's value with hidden input, creates the secret where missing and grants
+the env's runtime SA access. Matching values across envs are refused unless you pass `--same`
+(e.g. one shared mailbox). Rotate one env with `--only qual`. `status` warns when envs share a value.
 
 ## Create / rotate a value (databases mode)
 
