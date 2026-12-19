@@ -373,13 +373,15 @@ async function secrets(args) {
       console.log('skeleton.secrets is empty.');
       return;
     }
-    const labels = { set: 'set', placeholder: 'placeholder (run secrets set)', missing: 'missing' };
+    const labels = { set: 'set', placeholder: 'placeholder (run secrets set)', missing: 'missing', error: 'could not check' };
     let complete = true;
     for (const row of rows) {
       console.log(row.name);
       for (const env of row.envs) {
         if (env.state !== 'set') complete = false;
-        console.log(`  ${env.env} (${env.projectId}) ${env.secretId}: ${labels[env.state]}`);
+        console.log(
+          `  ${env.env} (${env.projectId}) ${env.secretId}: ${labels[env.state]}${env.error ? ` (${env.error})` : ''}`,
+        );
       }
       for (const group of row.sameValue) {
         console.log(`  Warning: ${group.join(' and ')} have the same value. Fine if intended (e.g. one shared mailbox).`);

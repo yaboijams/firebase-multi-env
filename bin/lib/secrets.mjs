@@ -40,20 +40,47 @@ export const PLACEHOLDER_PREFIX = 'REPLACE_ME_';
  * @returns {Promise<string>}
  */
 export function promptHidden(prompt, { input = process.stdin, output = process.stdout } = {}) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const rl = createInterface({ input, output, terminal: true });
     let muted = false;
+    let answered = false;
     // @ts-expect-error readline has no public hook for masking input
     rl._writeToOutput = (text) => {
       if (!muted) output.write(text);
     };
+    // Ctrl-C or Ctrl-D: stop cleanly instead of hanging.
+    rl.on('SIGINT', () => rl.close());
+    rl.on('close', () => {
+      if (answered) return;
+      output.write('\n');
+      reject(new Error('Cancelled. Nothing was written.'));
+    });
     rl.question(prompt, (answer) => {
+      answered = true;
       output.write('\n');
       rl.close();
       resolve(answer);
     });
     muted = true;
   });
+}
+
+/**
+ * gcloud reports a missing secret (or one with no versions) as NOT_FOUND.
+ * Anything else (PERMISSION_DENIED, wrong project, network) is a real error.
+ * @param {{ status: number | null, stderr: string }} result
+ */
+export function isNotFound(result) {
+  return result.status !== 0 && /NOT_FOUND/.test(result.stderr);
+}
+
+/**
+ * Last line of gcloud's error, without the "authenticated as" footer.
+ * @param {string} stderr
+ */
+function gcloudError(stderr) {
+  return stderr.split('\n').map((line) => line.trim()).filter(Boolean)[0]
+    ?.replace(/\s*This command is authenticated as .*$/, '') ?? '';
 }
 
 /**
@@ -66,6 +93,14 @@ export async function readStdin(input = process.stdin) {
   input.setEncoding('utf8');
   for await (const chunk of input) data += chunk;
   return data;
+}
+
+/**
+ * Same normalization skeleton.secrets gets (`smtp-password` → `SMTP_PASSWORD`).
+ * @param {string} name
+ */
+export function normalizeSecretName(name) {
+  return String(name).trim().replace(/[^A-Za-z0-9_]/g, '_').toUpperCase();
 }
 
 /**
@@ -183,6 +218,7 @@ export async function setSecret({
   log = console.log,
 }) {
   const { skeleton, envs, prefixed } = context;
+  name = normalizeSecretName(name);
   if (!skeleton.secrets.includes(name)) {
     throw new Error(
       `${name} is not in skeleton.secrets. Add it to multi-env/skeleton.json first, so every env gets it.`,
@@ -220,7 +256,13 @@ export async function setSecret({
 
   for (const { env, value } of entries) {
     const secretId = projectSecretId(env.name, name, prefixed);
-    const exists = run(['secrets', 'describe', secretId, `--project=${env.projectId}`]).status === 0;
+    const described = run(['secrets', 'describe', secretId, `--project=${env.projectId}`]);
+    if (described.status !== 0 && !isNotFound(described)) {
+      throw new Error(
+        `Could not check ${secretId} in ${env.projectId}: ${gcloudError(described.stderr) || `gcloud exited ${described.status}`}`,
+      );
+    }
+    const exists = described.status === 0;
     const write = exists
       ? run(['secrets', 'versions', 'add', secretId, `--project=${env.projectId}`, '--data-file=-'], value)
       : run(
@@ -229,7 +271,7 @@ export async function setSecret({
       );
     if (write.status !== 0) {
       throw new Error(
-        `Could not write ${secretId} in ${env.projectId}: ${write.stderr.trim() || `gcloud exited ${write.status}`}`,
+        `Could not write ${secretId} in ${env.projectId}: ${gcloudError(write.stderr) || `gcloud exited ${write.status}`}`,
       );
     }
 
@@ -263,7 +305,7 @@ export async function setSecret({
  * @param {GcloudRunner} [options.run]
  * @returns {Array<{
  *   name: string,
- *   envs: Array<{ env: string, projectId: string, secretId: string, state: 'set' | 'placeholder' | 'missing' }>,
+ *   envs: Array<{ env: string, projectId: string, secretId: string, state: 'set' | 'placeholder' | 'missing' | 'error', error?: string }>,
  *   sameValue: string[][],
  * }>}
  */
@@ -280,12 +322,22 @@ export function secretsStatus({ context, run = runGcloud }) {
         { capture: true },
       );
       const stdout = result.stdout ?? '';
-      /** @type {'set' | 'placeholder' | 'missing'} */
-      let state = 'set';
-      if (result.status !== 0) state = 'missing';
-      else if (stdout.startsWith(PLACEHOLDER_PREFIX)) state = 'placeholder';
-      if (state === 'set') values.push({ env: env.name, value: fingerprint(stdout) });
-      return { env: env.name, projectId: env.projectId, secretId, state };
+      if (result.status !== 0) {
+        return isNotFound(result)
+          ? { env: env.name, projectId: env.projectId, secretId, state: /** @type {const} */ ('missing') }
+          : {
+            env: env.name,
+            projectId: env.projectId,
+            secretId,
+            state: /** @type {const} */ ('error'),
+            error: gcloudError(result.stderr) || `gcloud exited ${result.status}`,
+          };
+      }
+      if (stdout.startsWith(PLACEHOLDER_PREFIX)) {
+        return { env: env.name, projectId: env.projectId, secretId, state: /** @type {const} */ ('placeholder') };
+      }
+      values.push({ env: env.name, value: fingerprint(stdout) });
+      return { env: env.name, projectId: env.projectId, secretId, state: /** @type {const} */ ('set') };
     });
     return { name, envs: rows, sameValue: matchingEnvs(values) };
   });

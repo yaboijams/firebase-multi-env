@@ -4,8 +4,10 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  isNotFound,
   loadSecretsContext,
   matchingEnvs,
+  normalizeSecretName,
   normalizeSecretValue,
   parseSecretsArgs,
   promptHidden,
@@ -47,20 +49,31 @@ function context(root: string) {
 
 type Call = { args: string[]; input?: string };
 
-function fakeGcloud(existing: Set<string>, { failWrite = false, failGrant = false, values = {} as Record<string, string> } = {}) {
+const DENIED =
+  'ERROR: (gcloud.secrets.describe) PERMISSION_DENIED: Permission denied on resource project app-prod. This command is authenticated as me@example.com which is the active account.';
+
+function fakeGcloud(
+  existing: Set<string>,
+  { failWrite = false, failGrant = false, values = {} as Record<string, string>, denied = new Set<string>() } = {},
+) {
   const calls: Call[] = [];
   const run = (args: string[], input?: string) => {
     calls.push({ args, input });
     const project = args.find((a) => a.startsWith('--project='))!.slice('--project='.length);
+    if (denied.has(project) && (args[1] === 'describe' || args[2] === 'access')) {
+      return { status: 1, stderr: DENIED, stdout: '' };
+    }
     if (args[1] === 'describe') {
-      return { status: existing.has(`${project}/${args[2]}`) ? 0 : 1, stderr: '' };
+      return existing.has(`${project}/${args[2]}`)
+        ? { status: 0, stderr: '' }
+        : { status: 1, stderr: 'ERROR: (gcloud.secrets.describe) NOT_FOUND: Secret not found.' };
     }
     if (args[1] === 'versions' && args[2] === 'access') {
       const id = args.find((a) => a.startsWith('--secret='))!.slice('--secret='.length);
       const key = `${project}/${id}`;
       return existing.has(key)
         ? { status: 0, stderr: '', stdout: values[key] ?? 'real-value' }
-        : { status: 1, stderr: 'NOT_FOUND', stdout: '' };
+        : { status: 1, stderr: 'ERROR: NOT_FOUND: Secret not found or has no versions.', stdout: '' };
     }
     if (args[1] === 'add-iam-policy-binding') {
       return { status: failGrant ? 1 : 0, stderr: failGrant ? 'no SA' : '' };
@@ -170,6 +183,49 @@ describe('--only', () => {
     const ctx = loadSecretsContext({ envsRaw: ENVS, targetRoot: root, skeletonPath: 'multi-env/skeleton.json', only: ['qual'] });
     await setSecret({ name: 'SMTP_PASSWORD', context: ctx, readValue: async () => 'q', run, log: () => {} });
     expect(calls.every((c) => c.args.includes('--project=app-qual'))).toBe(true);
+  });
+});
+
+describe('gcloud errors', () => {
+  it('stops on permission errors instead of trying to create the secret', async () => {
+    const root = makeRepo();
+    const { run, calls } = fakeGcloud(new Set(), { denied: new Set(['app-prod']) });
+    await expect(
+      setSecret({ name: 'SMTP_PASSWORD', context: context(root), readValue: async () => 'v', same: true, run, log: () => {} }),
+    ).rejects.toThrow(/Could not check prod-SMTP_PASSWORD in app-prod: .*PERMISSION_DENIED: Permission denied on resource project app-prod\.$/);
+    expect(calls.some((c) => c.args[1] === 'create')).toBe(false);
+  });
+
+  it('shows permission errors in status as could-not-check, not missing', () => {
+    const root = makeRepo();
+    const { run } = fakeGcloud(new Set(['app-qual/qual-SMTP_PASSWORD']), { denied: new Set(['app-prod']) });
+    const [row] = secretsStatus({ context: context(root), run });
+    expect(row.envs[0]).toMatchObject({ env: 'production', state: 'error' });
+    expect(row.envs[0].error).toMatch(/^ERROR: .*PERMISSION_DENIED.*app-prod\.$/);
+    expect(row.envs[1]).toMatchObject({ env: 'qual', state: 'set' });
+  });
+
+  it('isNotFound only matches NOT_FOUND failures', () => {
+    expect(isNotFound({ status: 1, stderr: 'NOT_FOUND: x' })).toBe(true);
+    expect(isNotFound({ status: 1, stderr: 'PERMISSION_DENIED' })).toBe(false);
+    expect(isNotFound({ status: 0, stderr: 'NOT_FOUND' })).toBe(false);
+  });
+});
+
+describe('secret names', () => {
+  it('normalizes names the way skeleton.secrets does', async () => {
+    expect(normalizeSecretName(' smtp-password ')).toBe('SMTP_PASSWORD');
+    const root = makeRepo();
+    const { run } = fakeGcloud(new Set());
+    const results = await setSecret({
+      name: 'smtp_password',
+      context: context(root),
+      readValue: async () => 'v',
+      same: true,
+      run,
+      log: () => {},
+    });
+    expect(results.map((r) => r.secretId)).toEqual(['prod-SMTP_PASSWORD', 'qual-SMTP_PASSWORD']);
   });
 });
 
@@ -374,5 +430,18 @@ describe('input helpers', () => {
     expect(await answer).toBe('hunter2');
     expect(shown).toContain('Value: ');
     expect(shown).not.toContain('hunter2');
+  });
+
+  it('cancels on Ctrl-C or Ctrl-D instead of hanging', async () => {
+    for (const key of ['\u0003', '\u0004']) {
+      const input = new PassThrough();
+      const output = new PassThrough();
+      const answer = promptHidden('Value: ', {
+        input: input as unknown as NodeJS.ReadStream,
+        output: output as unknown as NodeJS.WriteStream,
+      });
+      input.write(key);
+      await expect(answer).rejects.toThrow(/Cancelled\. Nothing was written/);
+    }
   });
 });
