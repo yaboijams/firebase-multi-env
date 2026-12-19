@@ -6,7 +6,7 @@
 import { mkdirSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadProjectSkeleton, resolveSaId, summarizeSkeleton } from './skeleton.mjs';
-import { parseProjectEnvs, renderProjectEnvScript } from './provision.mjs';
+import { parseProjectEnvs, renderProjectEnvScript, usesSecretPrefix } from './provision.mjs';
 
 /**
  * @param {string[]} args
@@ -70,6 +70,7 @@ export function buildParityFiles(options) {
   for (const env of envs) {
     env.saId = resolveSaId(skeleton.runtimeSa.idPattern, env.name);
   }
+  const secretPrefixed = usesSecretPrefix(skeleton);
 
   /** @type {Array<{ path: string, content: string }>} */
   const files = [];
@@ -78,7 +79,7 @@ export function buildParityFiles(options) {
     for (const env of envs) {
       files.push({
         path: join(outDir, `parity.iam.${env.name}.sh`),
-        content: renderProjectEnvScript({ skeleton, env }),
+        content: renderProjectEnvScript({ skeleton, env, secretPrefixed }),
       });
     }
   }

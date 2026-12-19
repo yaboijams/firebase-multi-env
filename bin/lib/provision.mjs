@@ -68,6 +68,28 @@ export function secretResourceId(envName, logicalName) {
 }
 
 /**
+ * Whether projects-mode secret ids carry the env prefix (`prod-NAME`).
+ * Default `prefixed` matches `secretResourceId(functionPrefixForEnv(env), NAME)`
+ * in app code. Skeleton `"secretNaming": "plain"` uses the bare name.
+ * @param {import('./skeleton.mjs').ProjectSkeleton} skeleton
+ * @returns {boolean}
+ */
+export function usesSecretPrefix(skeleton) {
+  return skeleton.secretNaming !== 'plain';
+}
+
+/**
+ * Secret Manager id for one env in projects mode.
+ * @param {string} envName
+ * @param {string} logicalName
+ * @param {boolean} prefixed
+ * @returns {string}
+ */
+export function projectSecretId(envName, logicalName, prefixed) {
+  return prefixed ? secretResourceId(envName, logicalName) : logicalName;
+}
+
+/**
  * @param {string} envName
  * @param {string} projectId
  * @param {string} [explicitDatabase]
@@ -610,6 +632,7 @@ export function renderProjectEnvScript({
   location = 'us-central1',
   billingAccount = null,
   createProject = true,
+  secretPrefixed = true,
 }) {
   const saEmail = `${env.saId}@${env.projectId}.iam.gserviceaccount.com`;
   const secretBases = skeleton.secrets.length > 0 ? skeleton.secrets : ['STRIPE_SECRET'];
@@ -720,10 +743,13 @@ export function renderProjectEnvScript({
   }
 
   for (const base of secretBases) {
-    const secretId = secretResourceId(env.name, base);
+    const secretId = projectSecretId(env.name, base, secretPrefixed);
+    const naming = secretPrefixed
+      ? `defineSecret('${base}') + prefix ${functionPrefixForEnv(env.name)}`
+      : `defineSecret('${base}')`;
     lines.push(
       `SECRET_ID="${secretId}"`,
-      `echo "Secret ${secretId} (defineSecret('${base}') + prefix ${functionPrefixForEnv(env.name)})"`,
+      `echo "Secret ${secretId} (${naming})"`,
       'if gcloud secrets describe "${SECRET_ID}" --project="${PROJECT_ID}" >/dev/null 2>&1; then',
       '  echo "Secret ${SECRET_ID} already exists"',
       'else',
@@ -776,7 +802,7 @@ export function renderProjectAllScript({ envs }) {
     'echo ""',
     'echo "All project scripts finished."',
     'echo "Next:"',
-    'echo "  1. Replace REPLACE_ME_* secret values in each project"',
+    'echo "  1. Set real secret values: npx firebase-multi-env secrets set <NAME> --envs ..."',
     'echo "  2. Deploy each env to its projectId with APP_ENV set"',
     'echo "  3. Bootstrap testers: npx firebase-multi-env sync-users --emails you@email.com --envs qual"',
     'echo "  4. npx firebase-multi-env doctor --strict"',
@@ -865,6 +891,7 @@ export function buildProjectProvisionFiles({
   for (const env of envs) {
     env.saId = resolveSaId(skeleton.runtimeSa.idPattern, env.name);
   }
+  const secretPrefixed = usesSecretPrefix(skeleton);
 
   /** @type {Array<{ path: string, content: string }>} */
   const files = [];
@@ -878,6 +905,7 @@ export function buildProjectProvisionFiles({
         location,
         billingAccount,
         createProject,
+        secretPrefixed,
       }),
     });
   }

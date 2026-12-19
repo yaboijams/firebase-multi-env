@@ -19,7 +19,23 @@ Each secret’s IAM grants **accessor** only to that env’s SA.
 `npx firebase-multi-env provision` creates these resource ids. Helper:
 `secretResourceId('qual', 'STRIPE_SECRET')` → `qual-STRIPE_SECRET`.
 
-## Create / rotate a value
+Projects mode (one project per env) uses the same prefixed ids by default. Set
+`"secretNaming": "plain"` in `multi-env/skeleton.json` to use the bare name (`STRIPE_SECRET`).
+
+## Create / rotate a value (projects mode)
+
+List the name in `multi-env/skeleton.json` `secrets`, then:
+
+```bash
+npx firebase-multi-env secrets set STRIPE_SECRET --envs production:my-app-prod,qual:my-app-qual
+npx firebase-multi-env secrets status --envs production:my-app-prod,qual:my-app-qual
+```
+
+`set` asks for each env's value with hidden input, creates the secret where missing and grants
+the env's runtime SA access. Matching values across envs are refused unless you pass `--same`
+(e.g. one shared mailbox). Rotate one env with `--only qual`. `status` warns when envs share a value.
+
+## Create / rotate a value (databases mode)
 
 ```bash
 PROJECT_ID=your-project-id

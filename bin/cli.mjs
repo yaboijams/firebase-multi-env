@@ -9,6 +9,7 @@
  *   npx firebase-multi-env provision --mode projects --envs production:proj-p,qual:proj-q
  *   npx firebase-multi-env parity iam --envs production:proj-p,qual:proj-q
  *   npx firebase-multi-env sync-users --emails you@email.com --envs qual:proj-q
+ *   npx firebase-multi-env secrets set STRIPE_SECRET --envs production:proj-p,qual:proj-q
  */
 
 import { createRequire } from 'node:module';
@@ -28,6 +29,15 @@ import {
   syncUsersAcrossProjects,
 } from './lib/parity.mjs';
 import { defaultProjectSkeleton } from './lib/skeleton.mjs';
+import {
+  loadSecretsContext,
+  normalizeSecretValue,
+  parseSecretsArgs,
+  promptHidden,
+  readStdin,
+  secretsStatus,
+  setSecret,
+} from './lib/secrets.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const packageRoot = join(__dirname, '..');
@@ -42,6 +52,8 @@ function printHelp() {
   firebase-multi-env provision --mode projects --envs name:projectId,... [--billing-account <id>]
   firebase-multi-env parity [iam|auth-config|all] --envs name:projectId,... [options]
   firebase-multi-env sync-users --emails a@x,b@y --envs name:projectId,... [--no-create]
+  firebase-multi-env secrets set <NAME> --envs name:projectId,... [--only env,...] [--same]
+  firebase-multi-env secrets status --envs name:projectId,... [--only env,...]
 
 Examples:
   firebase-multi-env grant-env qual you@example.com
@@ -53,6 +65,19 @@ Examples:
     --billing-account 01ABCD-EFGH12-IJKL34
   firebase-multi-env parity all --envs production:my-app-prod,qual:my-app-qual
   firebase-multi-env sync-users --emails you@email.com --envs qual:my-app-qual
+  firebase-multi-env secrets set STRIPE_SECRET --envs production:my-app-prod,qual:my-app-qual
+  firebase-multi-env secrets status --envs production:my-app-prod,qual:my-app-qual
+
+Secrets options (projects mode):
+  set <NAME>                  NAME must be listed in skeleton.secrets
+                              Asks for each env's value with hidden input
+  --same                      Ask once and use the value for every env
+                              (without it, matching values across envs are refused)
+                              (piped stdin needs --same when there are several envs)
+  --only <env,...>            Limit the run to these envs (e.g. rotate qual only)
+  --skeleton <path>           Default multi-env/skeleton.json
+  --dir <path>                Repo root
+                              Ids are prefix-NAME (prod-NAME) unless skeleton "secretNaming": "plain"
 
 Provision options:
   --mode databases|projects   Default databases (single project)
@@ -338,6 +363,49 @@ async function syncUsers(args) {
   console.log('\nNote: same email ⇒ different UIDs per project. Sign in separately per env Hosting site.');
 }
 
+async function secrets(args) {
+  const opts = parseSecretsArgs(args);
+  const context = loadSecretsContext(opts);
+
+  if (opts.action === 'status') {
+    const rows = secretsStatus({ context });
+    if (rows.length === 0) {
+      console.log('skeleton.secrets is empty.');
+      return;
+    }
+    const labels = { set: 'set', placeholder: 'placeholder (run secrets set)', missing: 'missing', error: 'could not check' };
+    let complete = true;
+    for (const row of rows) {
+      console.log(row.name);
+      for (const env of row.envs) {
+        if (env.state !== 'set') complete = false;
+        console.log(
+          `  ${env.env} (${env.projectId}) ${env.secretId}: ${labels[env.state]}${env.error ? ` (${env.error})` : ''}`,
+        );
+      }
+      for (const group of row.sameValue) {
+        console.log(`  Warning: ${group.join(' and ')} have the same value. Fine if intended (e.g. one shared mailbox).`);
+      }
+    }
+    if (!complete) process.exitCode = 1;
+    return;
+  }
+
+  let readValue;
+  if (process.stdin.isTTY) {
+    readValue = (prompt) => promptHidden(prompt);
+  } else {
+    if (context.envs.length > 1 && !opts.same) {
+      throw new Error('Piped input sets one value. Add --same to use it for every env, or run without a pipe.');
+    }
+    const piped = normalizeSecretValue(await readStdin());
+    readValue = async () => piped;
+  }
+
+  await setSecret({ name: opts.name, context, readValue, same: opts.same });
+  console.log('\nDone. Redeploy so functions pick up the new version.');
+}
+
 function doctor(args) {
   const dirIdx = args.indexOf('--dir');
   const targetRoot = dirIdx >= 0 ? args[dirIdx + 1] : process.cwd();
@@ -401,6 +469,14 @@ if (command === 'grant-env') {
   } catch (error) {
     console.error('sync-users failed.', error);
     console.error('Tip: gcloud auth application-default login');
+    process.exit(1);
+  }
+} else if (command === 'secrets') {
+  try {
+    await secrets(rest);
+  } catch (error) {
+    console.error('secrets failed.', error instanceof Error ? error.message : error);
+    console.error('Tip: gcloud auth login');
     process.exit(1);
   }
 } else {
