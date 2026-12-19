@@ -13,11 +13,15 @@ import { join } from 'node:path';
  *   runtimeSa: { idPattern: string, roles: string[] },
  *   deploy?: { roles?: string[] },
  *   secrets: string[],
+ *   secretNaming?: 'prefixed' | 'plain',
  *   auth: { providers: string[], authorizedDomainPatterns?: string[] },
  *   syncUsers?: { claimKeys?: string[] },
  * }} ProjectSkeleton */
 
 export const DEFAULT_SKELETON_PATH = 'multi-env/skeleton.json';
+
+/** Projects-mode secret ids: `prefixed` (`prod-NAME`, default) or `plain` (`NAME`). */
+export const SECRET_NAMING = ['prefixed', 'plain'];
 
 /**
  * @returns {ProjectSkeleton}
@@ -88,6 +92,12 @@ export function validateProjectSkeleton(raw) {
   if (!Array.isArray(obj.secrets)) {
     throw new Error('skeleton.secrets must be an array of secret base names');
   }
+  if (
+    obj.secretNaming !== undefined
+    && !SECRET_NAMING.includes(obj.secretNaming)
+  ) {
+    throw new Error('skeleton.secretNaming must be "prefixed" or "plain"');
+  }
   if (!obj.auth || typeof obj.auth !== 'object' || !Array.isArray(obj.auth.providers)) {
     throw new Error('skeleton.auth.providers must be an array');
   }
@@ -113,6 +123,7 @@ export function validateProjectSkeleton(raw) {
     secrets: obj.secrets
       .map((s) => String(s).trim().replace(/[^A-Za-z0-9_]/g, '_').toUpperCase())
       .filter(Boolean),
+    secretNaming: obj.secretNaming ?? 'prefixed',
     auth: {
       providers: obj.auth.providers.map((p) => String(p).trim()).filter(Boolean),
       authorizedDomainPatterns: Array.isArray(obj.auth.authorizedDomainPatterns)

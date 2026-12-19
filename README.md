@@ -112,7 +112,16 @@ const db = getDbForEnv('qual');
 
 ### Secrets (Secret Manager)
 
-Provision creates `${prefix}-STRIPE_SECRET` (matches firebase.json `prefix` + `defineSecret`). Read them with:
+List every secret in `multi-env/skeleton.json` (`"secrets": ["STRIPE_SECRET"]`) so each env gets the same set. Provision creates a placeholder and gives only that env's runtime service account access. Then set the real values for every env in one go (hidden input, never printed):
+
+```bash
+npx firebase-multi-env secrets set STRIPE_SECRET --envs production:my-app-prod,qual:my-app-qual
+npx firebase-multi-env secrets status --envs production:my-app-prod,qual:my-app-qual
+```
+
+`set` refuses names that aren't in the skeleton. `status` shows each secret as set, placeholder or missing per env, and exits 1 if any aren't set.
+
+Secret ids are `prod-STRIPE_SECRET` / `qual-STRIPE_SECRET` (read in code with `secretResourceId(functionPrefixForEnv(env), 'STRIPE_SECRET')`). In projects mode, where each env has its own project, set `"secretNaming": "plain"` in the skeleton to use the bare `STRIPE_SECRET` instead. Read them with:
 
 ```ts
 import { createSecrets } from 'firebase-multi-env/server';
@@ -375,6 +384,7 @@ See `templates/PROVISION.md`. Scripts do not call GCP until you run them.
 - ESLint plugin (`no-bare-admin-firestore`, `require-pinned-runtime`)
 - CLI grant/revoke for `allowedEnvs` (shared Auth + claims)
 - CLI `provision` — generate per-env SA / bucket / secret gcloud scripts
+- CLI `secrets set` / `secrets status` — write a skeleton secret to every env, check none are missing
 - Templates for per-env SAs, secrets, deploy isolation, project-parity checklist
 
 Still app-owned: Auth UI/sign-in flows, domain-specific RBAC, live IAM bindings, org policies, and full product security rules beyond the templates.
