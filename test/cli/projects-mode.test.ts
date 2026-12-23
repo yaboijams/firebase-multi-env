@@ -87,6 +87,10 @@ describe('projects provision', () => {
     });
     expect(withBilling.files[0]?.content).toContain('gcloud billing projects link');
     expect(withBilling.files[0]?.content).toContain('01ABCD-EFGH12-IJKL34');
+    expect(withBilling.files[0]?.content).toContain(
+      'if [ "${CURRENT_BILLING}" = "billingAccounts/${BILLING_ACCOUNT}" ]; then',
+    );
+    expect(withBilling.files[0]?.content).toContain('already linked');
 
     const skipped = buildProjectProvisionFiles({
       envsRaw: 'qual:app-qual',
