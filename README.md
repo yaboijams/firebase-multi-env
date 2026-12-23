@@ -1,131 +1,235 @@
 # firebase-multi-env
 
 [![npm](https://img.shields.io/npm/v/firebase-multi-env.svg)](https://www.npmjs.com/package/firebase-multi-env)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-**Hardened multi-environment Firebase isolation** with two modes:
+Run production, qual, cert and any other environments of a Firebase app without them leaking into each other. Each request is routed to the right environment and database, each deploy is pinned to one environment, and a CLI sets up matching projects, service accounts, secrets and datasets for every environment.
 
-- **`databases` (default):** one project — Origin → env → Firestore DB, shared Auth + `allowedEnvs`, pinned per-env deploys
-- **`projects`:** one Firebase/GCP project per env — separate Auth, billing, and IAM; editable `multi-env/skeleton.json` + `provision` / `parity` / `sync-users`
+## Contents
 
-> **Default production path:** pinned + per-env service accounts + secrets (`databases`). For full blast-radius isolation use `isolationMode: 'projects'` — see `templates/PROJECTS_ISOLATION.md`.
+- [Features](#features)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Choose a mode](#choose-a-mode)
+- [Quick start](#quick-start)
+- [Guides](#guides)
+  - [Server runtime](#server-runtime)
+  - [Callable functions](#callable-functions)
+  - [HTTP functions](#http-functions)
+  - [Web client](#web-client)
+  - [Secrets](#secrets)
+  - [Scripts and background jobs](#scripts-and-background-jobs)
+  - [BigQuery datasets](#bigquery-datasets)
+  - [ESLint rules](#eslint-rules)
+  - [Firebase setup for databases mode](#firebase-setup-for-databases-mode)
+- [CLI reference](#cli-reference)
+- [Skeleton reference](#skeleton-reference)
+- [Security model](#security-model)
+- [Templates](#templates)
+- [Contributing](#contributing)
+- [License](#license)
 
-## Package layout
+## Features
 
-```text
-src/           # runtime, server, functions, client
-eslint/        # no-bare-admin-firestore, require-pinned-runtime
-templates/     # rules, IAM, secrets, deploy isolation, project parity / projects
-bin/           # grant-env, init, doctor, provision, parity, sync-users
-```
+- **Routing:** request origin → environment → Firestore database, with hardened origin parsing.
+- **Pinned deploys:** each deploy serves exactly one environment; unpinned config is refused on Cloud.
+- **Gated environments:** non-production environments need an `allowedEnvs` claim (databases mode) or a user in that project (projects mode).
+- **Secrets:** per-environment Secret Manager secrets, set for every environment in one command.
+- **Provisioning:** reviewable `gcloud` scripts for projects, service accounts, IAM roles, buckets, secrets and BigQuery datasets.
+- **Guardrails:** ESLint rules and `doctor --strict` catch bare Admin Firestore use and unpinned runtimes.
+- **Clients:** callable and Firestore helpers for web apps, and token checks for native apps.
 
-Public imports:
+## Requirements
 
-| Import | Purpose |
-|---|---|
-| `firebase-multi-env/server` | `createEnvRuntime`, `createGetDb`, `createGetDbForEnv`, `createSecrets`, guards |
-| `firebase-multi-env/functions-v1` | callable wrapper (v1) |
-| `firebase-multi-env/functions-v2` | callable wrapper (v2) |
-| `firebase-multi-env/http` | `onRequest` / Express-style wrapper |
-| `firebase-multi-env/client` | callable (+ prefix) + client Firestore kit |
-| `firebase-multi-env/eslint` | ESLint plugin (forbid bare Admin Firestore / require pinned) |
+- Node.js 18 or later
+- `firebase`, `firebase-admin` and `firebase-functions` in your app (peer dependencies; install the ones you use)
+- For the CLI's generated scripts: the [gcloud CLI](https://cloud.google.com/sdk/docs/install), which includes `bq`, and optionally the [Firebase CLI](https://firebase.google.com/docs/cli)
 
 ## Install
 
 ```bash
 npm install firebase-multi-env
-npm install firebase firebase-admin firebase-functions
 ```
 
-Local link:
+| Import | What it gives you |
+|---|---|
+| `firebase-multi-env/server` | `createEnvRuntime`, `createGetDb`, `createGetDbForEnv`, `createSecrets`, guards |
+| `firebase-multi-env/functions-v1` | Callable wrapper for Functions v1 |
+| `firebase-multi-env/functions-v2` | Callable wrapper for Functions v2 |
+| `firebase-multi-env/http` | `onRequest` and Express-style wrapper |
+| `firebase-multi-env/client` | Web callable helpers and Firestore kit |
+| `firebase-multi-env/eslint` | ESLint plugin |
+
+## Choose a mode
+
+| | `databases` (default) | `projects` |
+|---|---|---|
+| Layout | One Firebase project, one Firestore database per environment | One Firebase project per environment |
+| Auth | Shared; non-production access via `allowedEnvs` claims | Separate per environment |
+| Billing and IAM | Shared | Separate per environment |
+| Set up with | `init`, `provision --project` | `init --mode projects`, `provision --mode projects` |
+| Best for | Small teams, quick setup | Full isolation between environments |
+
+Both modes use pinned deploys in production. See [`templates/PROJECTS_ISOLATION.md`](./templates/PROJECTS_ISOLATION.md) for projects mode in depth.
+
+## Quick start
+
+**Databases mode:**
 
 ```bash
-npm run build && npm link
-# in your app
-npm link firebase-multi-env
+npx firebase-multi-env init
+npx firebase-multi-env provision --project my-app --envs production,qual
+bash multi-env/provision/provision.all.sh
+npx firebase-multi-env grant-env qual --project my-app you@example.com
+npx firebase-multi-env doctor --strict
 ```
 
-## Security model
+**Projects mode:**
 
-| Request from | Database | Needs `allowedEnvs`? |
-|---|---|---|
-| Public env Hosting origin (e.g. prod) | that env's DB | **No** |
-| Gated env Hosting origin (e.g. qual/cert) | that env's DB | **Yes** |
-| Localhost → cloud gated env | gated DB | **Yes** |
-| Full local emulators | emulator default DB | **No** (optional) |
+```bash
+npx firebase-multi-env init --mode projects
+# edit multi-env/skeleton.json
+npx firebase-multi-env provision --mode projects --envs production:my-app-prod,qual:my-app-qual
+bash multi-env/provision/provision.all.sh
+npx firebase-multi-env secrets set STRIPE_SECRET --envs production:my-app-prod,qual:my-app-qual
+npx firebase-multi-env sync-users --emails you@example.com --envs qual:my-app-qual
+```
 
-Client `appEnv` is only a **hint** on localhost. Hosted Origin always wins when recognized.
+`init` writes rules snippets, `MULTI_ENV_SETUP.md`, and a `multi-env/` folder with IAM, secrets and deploy guides and an example CI workflow. `provision` only writes scripts; nothing changes in Google Cloud until you run them.
 
-This is **request routing** plus **pinned deploy isolation**. Pair with IAM, secrets, and CI for project-parity. It is not a cryptographic Hosting lock.
+## Guides
 
-**Protects against:** client `appEnv` overrides, accidental dynamic DB selection, ungated non-prod access, wrong Origin on a pinned runtime, unpinned Cloud deploys (startup assert), silent `getDb()` outside request context (when configured), leaked emulator env vars on pinned deploys, bare Admin Firestore (ESLint + doctor).
+### Server runtime
 
-**Does not automatically protect against:** overly broad service accounts, shared secrets, bad IAM/CI, or shared-project Auth/billing blast radius — close those with the templates under `multi-env/` after `init`.
-
-Full matrix: [`SECURITY.md`](./SECURITY.md) and [`templates/THREAT_MODEL.md`](./templates/THREAT_MODEL.md).
-
-## Isolation (`pinned`) — required for production
-
-| `pinned` | Deploy shape | What Origin does |
-|---|---|---|
-| `false` (default) | One process may serve many envs | **Selects** which DB (**local/dev only**) |
-| `true` | One deploy (+ SA) per env | **Confirms** the pinned env |
-
-Deployed Cloud Functions **reject unpinned** config at startup unless `allowUnpinnedCloudDeploy: true`.
+Create one runtime and share it across your functions. In production, pin it to the deploy's environment:
 
 ```ts
+import { createEnvRuntime } from 'firebase-multi-env/server';
+
 export const appEnvRuntime = createEnvRuntime({
   pinned: true,
   pinnedEnvironment: process.env.APP_ENV, // "qual" for the qual deploy
-  environments: { /* ... */ },
-  onResolveEnv: (event) => logger.info('env_resolved', event), // optional audit
+  environments: {
+    production: {
+      database: '(default)',
+      origins: ['https://myapp.web.app', 'https://myapp.firebaseapp.com'],
+    },
+    qual: {
+      database: 'qual-env',
+      origins: ['https://myapp-qual.web.app'],
+      requireClaim: true,
+    },
+  },
+  onResolveEnv: (event) => logger.info('env_resolved', event), // optional audit hook
 });
 ```
 
-Pinned defaults:
+| `pinned` | Deploy shape | What the origin does |
+|---|---|---|
+| `false` (default) | One process may serve many environments | Selects the database (local and development only) |
+| `true` | One deploy and service account per environment | Confirms the pinned environment |
 
-- Unknown / missing hosted Origin → **reject** (`rejectUnknownOrigin: true`). Native apps send no Origin: set `allowNativeClients: true` to accept origin-less requests that carry a verified ID token (in `projects` mode the token must be issued for the pinned project)
-- `getDb()` / `getRuntimeEnv()` outside a request wrapper → **throw**
-- Referer fallback → **off** (`allowRefererFallback: false`)
-- Emulator host env vars on a real deploy → **refuse**
-- Runtime refuses to serve any env other than the pinned one
+When pinned:
 
-Project-parity stack (via `init`):
+- An unknown or missing origin is rejected (`rejectUnknownOrigin: true`). Native apps send no origin; set `allowNativeClients: true` to accept requests with a verified ID token instead. In projects mode the token must come from the pinned project.
+- `getDb()` and `getRuntimeEnv()` throw outside a request wrapper.
+- The Referer fallback is off (`allowRefererFallback: false`).
+- Emulator environment variables on a real deploy are refused.
+- The runtime refuses every environment except the pinned one.
 
-- `multi-env/PROJECT_PARITY.md`
-- `multi-env/iam-sa-per-env.md`
-- `multi-env/secrets-per-env.md`
-- `multi-env/deploy-isolation.md`
-- `multi-env/github-actions.deploy.example.yml`
-- Storage + Firestore rules snippets
+Deployed functions refuse unpinned config at startup unless you set `allowUnpinnedCloudDeploy: true`. You can override an environment's origins with `HOST_ORIGINS_<ENV>` (comma-separated).
 
-Scripts and background jobs should use an explicit DB accessor (never rely on silent defaults):
+For local work without pinning, you can still turn on the strict checks:
 
 ```ts
-import { createGetDb, createGetDbForEnv } from 'firebase-multi-env/server';
-
-export const getDb = createGetDb(appEnvRuntime);
-export const getDbForEnv = createGetDbForEnv(appEnvRuntime);
-
-// in a scheduled job / script:
-const db = getDbForEnv('qual');
+createEnvRuntime({
+  pinned: false, // local and emulators only
+  rejectUnknownOrigin: true,
+  requireRequestContext: true,
+  allowRefererFallback: false,
+  environments: { /* ... */ },
+});
 ```
 
-### Secrets (Secret Manager)
+### Callable functions
 
-List every secret in `multi-env/skeleton.json` (`"secrets": ["STRIPE_SECRET"]`) so each env gets the same set. Provision creates a placeholder and gives only that env's runtime service account access. Then set the real values for every env in one go (hidden input, never printed):
+```ts
+import * as functions from 'firebase-functions/v1';
+import { createGetDb, requireAuth, requireOwner } from 'firebase-multi-env/server';
+import { createWithAppEnvV1 } from 'firebase-multi-env/functions-v1';
+import { appEnvRuntime } from './runtime';
+
+const getDb = createGetDb(appEnvRuntime);
+const withAppEnv = createWithAppEnvV1(appEnvRuntime);
+
+export const syncData = functions.https.onCall(withAppEnv(async (data, context) => {
+  const auth = requireAuth(context.auth);
+  requireOwner(auth, data.userId);
+  const db = getDb(); // the database for this request's environment
+  // ...
+}));
+```
+
+Use `firebase-multi-env/functions-v2` for v2 callables.
+
+### HTTP functions
+
+```ts
+import { onRequest } from 'firebase-functions/v2/https';
+import { createWithAppEnvHttp } from 'firebase-multi-env/http';
+
+// onRequest doesn't fill req.auth, so let the wrapper verify ID tokens.
+const withHttp = createWithAppEnvHttp(appEnvRuntime, { verifyIdToken: true });
+
+export const api = onRequest(withHttp(async (req, res) => {
+  res.json({ env: appEnvRuntime.getEnvTag() });
+}));
+```
+
+On localhost you can pick an environment with the `x-app-env` header or `?appEnv=`. iOS and Android apps should send `Authorization: Bearer <idToken>`, with `allowNativeClients: true` on the runtime; requests with no origin and no token get a 401.
+
+### Web client
+
+```ts
+import { getFunctions } from 'firebase/functions';
+import { createMultiEnvClient } from 'firebase-multi-env/client';
+
+const { callable, getDb } = createMultiEnvClient({
+  app,
+  functions: getFunctions(app),
+  appEnv: import.meta.env.VITE_APP_ENV,
+  // Must match firebase.json functions[].prefix
+  prefixes: { production: 'prod', qual: 'qual' },
+  databases: { production: '(default)', qual: 'qual-env' },
+});
+
+await callable('syncData')({ /* payload */ }); // calls qual-syncData when appEnv is "qual"
+const db = getDb();
+```
+
+`createCallable`, `resolveFunctionId` and `createGetClientFirestore` are also exported on their own. The client's `appEnv` is only a hint on localhost; a recognized hosted origin always wins.
+
+### Secrets
+
+List every secret in the skeleton (`"secrets": ["STRIPE_SECRET"]`) so each environment gets the same set. `provision` creates a placeholder and gives only that environment's runtime service account access. Then set the real values:
 
 ```bash
 npx firebase-multi-env secrets set STRIPE_SECRET --envs production:my-app-prod,qual:my-app-qual
 npx firebase-multi-env secrets status --envs production:my-app-prod,qual:my-app-qual
 ```
 
-`set` refuses names that aren't in the skeleton, and refuses the same value in several envs (so a prod key can't be pasted into qual by accident) unless you pass `--same`. It reads every value before writing any. `--only qual` limits a run to some envs, e.g. to rotate one key. `status` shows each secret as set, placeholder or missing per env, warns when envs share a value, and exits 1 if any aren't set.
+- `set` asks for each value with hidden input and reads them all before writing any.
+- It refuses names that aren't in the skeleton, and the same value in several environments (so a production key can't be pasted into qual by accident) unless you pass `--same`.
+- `--only qual` limits a run to some environments, for example to rotate one key.
+- `status` shows each secret as set, placeholder or missing, warns when environments share a value, and exits 1 if any aren't set.
 
-Secret ids are `prod-STRIPE_SECRET` / `qual-STRIPE_SECRET` (read in code with `secretResourceId(functionPrefixForEnv(env), 'STRIPE_SECRET')`). In projects mode, where each env has its own project, set `"secretNaming": "plain"` in the skeleton to use the bare `STRIPE_SECRET` instead. Read them with:
+Secret ids are `prod-STRIPE_SECRET` and `qual-STRIPE_SECRET` by default (`secretResourceId(functionPrefixForEnv(env), 'STRIPE_SECRET')`). In projects mode, set `"secretNaming": "plain"` to use the bare `STRIPE_SECRET`.
+
+Read them in code:
 
 ```ts
-import { createSecrets } from 'firebase-multi-env/server';
 import { onRequest } from 'firebase-functions/v2/https';
+import { createSecrets } from 'firebase-multi-env/server';
 
 const secrets = createSecrets([
   { name: 'STRIPE_SECRET', envKeys: ['STRIPE_SECRET_KEY'] },
@@ -137,46 +241,41 @@ export const api = onRequest({ secrets: secrets.params }, (req, res) => {
 });
 ```
 
-Local: set `STRIPE_SECRET` (or an alias) in `functions/config/<env>/.env`. Cloud: mount `secrets.params`. Details: `templates/secrets-per-env.md`.
-
-Using the [`config`](https://www.npmjs.com/package/config) package instead of `.env`? Pass the instance and give each secret a `configKey`; lookup order is `process.env` → config → Secret Manager:
+Locally, set `STRIPE_SECRET` (or an alias from `envKeys`) in `functions/config/<env>/.env`. If you use the [`config`](https://www.npmjs.com/package/config) package, pass it in and give each secret a `configKey`; lookups go `process.env`, then config, then Secret Manager:
 
 ```ts
 import config from 'config';
 
 const secrets = createSecrets(
-  [{ name: 'STRIPE_SECRET', configKey: 'stripe.secretKey' }], // from config/local.json
+  [{ name: 'STRIPE_SECRET', configKey: 'stripe.secretKey' }],
   { config },
 );
 ```
 
-Optional local hardening without pinning (not for Cloud deploys):
+More in [`templates/secrets-per-env.md`](./templates/secrets-per-env.md).
+
+### Scripts and background jobs
+
+Scheduled jobs and scripts have no request to route, so name the environment explicitly:
 
 ```ts
-createEnvRuntime({
-  pinned: false, // local/emulator only — blocked on Cloud unless allowUnpinnedCloudDeploy
-  rejectUnknownOrigin: true,
-  requireRequestContext: true,
-  allowRefererFallback: false,
-  environments: { /* ... */ },
-});
+import { createGetDbForEnv } from 'firebase-multi-env/server';
+
+const getDbForEnv = createGetDbForEnv(appEnvRuntime);
+const db = getDbForEnv('qual');
 ```
 
-## Quick start scaffolding
+### BigQuery datasets
 
-```bash
-npx firebase-multi-env init
-npx firebase-multi-env provision --project my-app --envs production,qual
-npx firebase-multi-env doctor --strict
+In projects mode, list the datasets every environment needs in the skeleton:
+
+```json
+"bigquery": { "datasets": [{ "id": "analytics", "location": "US" }] }
 ```
 
-Writes:
+`provision` then turns on the BigQuery API and creates each missing dataset in every project. `location` defaults to `US`. Add the roles your runtime needs, such as `roles/bigquery.jobUser` and `roles/bigquery.dataEditor`, to `runtimeSa.roles`. Create tables from your app's own tooling, since their columns follow your code.
 
-- `firestore.rules.snippets/` (Firestore + Storage, gated + public)
-- `MULTI_ENV_SETUP.md`
-- `multi-env/` — project parity, IAM, secrets, deploy isolation, pinned examples, CI workflow
-- `multi-env/provision/` — generated gcloud scripts (via `provision`)
-### ESLint guardrails
+### ESLint rules
 
 ```js
 import multiEnv from 'firebase-multi-env/eslint';
@@ -191,42 +290,35 @@ export default [
   },
 ];
 ```
-## One-time Firebase setup
+
+### Firebase setup for databases mode
+
+Create a database and Hosting site per environment:
 
 ```bash
 firebase firestore:databases:create qual-env --location nam5
-firebase firestore:databases:create cert-env --location nam5
 firebase hosting:sites:create myapp-qual
-firebase hosting:sites:create myapp-cert
 firebase target:apply hosting qual myapp-qual
-firebase target:apply hosting cert myapp-cert
 firebase target:apply hosting prod myapp
 ```
 
-Example `firebase.json` (same Functions source, unique `prefix` per env so IDs do not collide):
+Deploy the same functions source once per environment, each with its own `prefix` so function ids don't collide:
 
 ```json
 {
   "functions": [
     { "source": "functions", "codebase": "prod", "prefix": "prod", "configDir": "functions/config/prod" },
-    { "source": "functions", "codebase": "qual", "prefix": "qual", "configDir": "functions/config/qual" },
-    { "source": "functions", "codebase": "cert", "prefix": "cert", "configDir": "functions/config/cert" }
+    { "source": "functions", "codebase": "qual", "prefix": "qual", "configDir": "functions/config/qual" }
   ],
   "firestore": [
     { "database": "(default)", "rules": "firestore.prod.rules", "indexes": "firestore.indexes.json" },
-    { "database": "qual-env", "rules": "firestore.qual.rules", "indexes": "firestore.indexes.json" },
-    { "database": "cert-env", "rules": "firestore.cert.rules", "indexes": "firestore.indexes.json" }
+    { "database": "qual-env", "rules": "firestore.qual.rules", "indexes": "firestore.indexes.json" }
   ],
   "hosting": [
     {
       "target": "qual",
       "public": "dist",
       "rewrites": [{ "source": "/api/**", "function": { "functionId": "qual-api", "codebase": "qual" } }]
-    },
-    {
-      "target": "cert",
-      "public": "dist",
-      "rewrites": [{ "source": "/api/**", "function": { "functionId": "cert-api", "codebase": "cert" } }]
     },
     {
       "target": "prod",
@@ -237,172 +329,121 @@ Example `firebase.json` (same Functions source, unique `prefix` per env so IDs d
 }
 ```
 
-Full example: `templates/firebase.codebases.example.json` (copied under `multi-env/` by `init`). Rules templates ship in `templates/` (and via `init`). Gated DBs must check `allowedEnvs`; prod should not.
+A fuller example is in [`templates/firebase.codebases.example.json`](./templates/firebase.codebases.example.json). Rules for gated databases must check `allowedEnvs`; production rules should not.
 
-## Cloud Functions (callables)
+## CLI reference
 
-```ts
-import {
-  createEnvRuntime,
-  createGetDb,
-  createGetDbForEnv,
-  requireAuth,
-  requireOwner,
-} from 'firebase-multi-env/server';
-import { createWithAppEnvV1 } from 'firebase-multi-env/functions-v1';
+Run any command with `npx firebase-multi-env <command>`. Run it with no command to print this list.
 
-export const appEnvRuntime = createEnvRuntime({
-  pinned: true,
-  pinnedEnvironment: process.env.APP_ENV,
-  environments: {
-    production: {
-      database: '(default)',
-      origins: ['https://myapp.web.app', 'https://myapp.firebaseapp.com'],
-    },
-    qual: {
-      database: 'qual-env',
-      origins: ['https://myapp-qual.web.app'],
-      requireClaim: true,
-    },
-    cert: {
-      database: 'cert-env',
-      origins: ['https://myapp-cert.web.app'],
-      requireClaim: true,
-    },
-  },
-});
+| Command | What it does |
+|---|---|
+| `init [--mode databases\|projects] [--dir <path>] [--force]` | Writes rules snippets, setup guide and `multi-env/` templates |
+| `doctor [--dir <path>] [--strict]` | Checks your repo for unpinned runtimes, bare Admin Firestore and missing setup |
+| `provision --project <id> --envs <list>` | Databases mode: writes per-environment `gcloud` scripts |
+| `provision --mode projects --envs name:projectId,...` | Projects mode: writes per-project scripts from the skeleton |
+| `parity [iam\|auth-config\|all] --envs name:projectId,...` | Writes IAM scripts and an Auth settings checklist from the skeleton |
+| `sync-users --emails a@x,b@y --envs name:projectId,... [--no-create]` | Creates the same users in each project's Auth |
+| `grant-env <env> [--revoke] [--claim allowedEnvs] [--project <id>] <email>` | Databases mode: grants or revokes access to a gated environment |
+| `secrets set <NAME> --envs name:projectId,... [--only env,...] [--same]` | Sets a skeleton secret in every environment |
+| `secrets status --envs name:projectId,... [--only env,...]` | Shows which secrets are set, placeholders or missing |
 
-export const getDb = createGetDb(appEnvRuntime);
-export const getDbForEnv = createGetDbForEnv(appEnvRuntime);
-export const withAppEnv = createWithAppEnvV1(appEnvRuntime);
+`provision` options:
 
-export const syncData = functions.https.onCall(withAppEnv(async (data, context) => {
-  const auth = requireAuth(context.auth);
-  requireOwner(auth, data.userId);
-  const db = getDb();
-  // ...
-}));
-```
+| Option | Meaning |
+|---|---|
+| `--mode databases\|projects` | Default `databases` |
+| `--project <id>` | Required in databases mode |
+| `--envs <list>` | Databases mode: `name` or `name:db-id`. Projects mode: `name:projectId` |
+| `--billing-account <id>` | Projects mode: link this billing account to new projects |
+| `--skip-create-project` | Projects mode: the projects must already exist |
+| `--secrets <list>` | Databases mode secret names (projects mode reads the skeleton) |
+| `--skeleton <path>` | Default `multi-env/skeleton.json` |
+| `--location <region>` | Default `us-central1` |
+| `--dir <path>` | Output folder |
+| `--print` | Print the scripts instead of writing files |
 
-Optional overrides: `HOST_ORIGINS_<ENV>` (comma-separated).
+`grant-env` and `sync-users` use your application default credentials (`gcloud auth application-default login`) and the `firebase-admin` installed in your app.
 
-## HTTP functions
+## Skeleton reference
 
-```ts
-import { createWithAppEnvHttp } from 'firebase-multi-env/http';
-import { onRequest } from 'firebase-functions/v2/https';
-
-// verifyIdToken is recommended: onRequest does not populate req.auth by default.
-const withHttp = createWithAppEnvHttp(appEnvRuntime, { verifyIdToken: true });
-
-export const api = onRequest(withHttp(async (req, res) => {
-  const db = getDb();
-  res.json({ env: appEnvRuntime.getEnvTag() });
-}));
-```
-
-Localhost hints: `x-app-env` header or `?appEnv=`.
-
-iOS / Android clients: create the runtime with `allowNativeClients: true` and send `Authorization: Bearer <idToken>`. The wrapper then verifies tokens by default, and origin-less requests without one get a 401.
-
-## Web client
-
-```ts
-import { createMultiEnvClient } from 'firebase-multi-env/client';
-import { getFunctions } from 'firebase/functions';
-
-const appEnv = import.meta.env.VITE_APP_ENV;
-const { callable, getDb } = createMultiEnvClient({
-  app,
-  functions: getFunctions(app),
-  appEnv,
-  // Must match firebase.json functions[].prefix (CLI deploys `${prefix}-${name}`)
-  prefixes: {
-    production: 'prod',
-    qual: 'qual',
-    cert: 'cert',
-  },
-  databases: {
-    production: '(default)',
-    qual: 'qual-env',
-    cert: 'cert-env',
-  },
-});
-
-await callable('syncData')({ /* payload */ }); // → qual-syncData when appEnv is "qual"
-const db = getDb();
-```
-
-Or use `createCallable` / `resolveFunctionId` / `createGetClientFirestore` individually.
-
-## Grant environment access
-
-### databases mode (shared Auth)
-
-Auth is **shared** in one Firebase project. Non-prod access uses `allowedEnvs` claims:
-
-```bash
-gcloud auth application-default login
-npx firebase-multi-env grant-env qual --project my-project you@email.com
-```
-
-### projects mode (separate Auth)
-
-```bash
-npx firebase-multi-env init --mode projects
-npx firebase-multi-env provision --mode projects --envs production:my-app-prod,qual:my-app-qual
-npx firebase-multi-env sync-users --emails you@email.com --envs qual:my-app-qual
-```
-
-Edit `multi-env/skeleton.json` then re-run `parity` when the shared shape changes. See `templates/PROJECTS_ISOLATION.md`.
-
-To give every env the same BigQuery datasets, list them in the skeleton. Provision turns on BigQuery and creates each dataset that is missing (`location` defaults to `US`). Tables stay with your app, since their columns change with your code. Put the BigQuery roles the runtime needs, such as `roles/bigquery.jobUser` and `roles/bigquery.dataEditor`, in `runtimeSa.roles`.
+Projects mode reads `multi-env/skeleton.json`, which `init --mode projects` creates. Every environment is provisioned from it, so they stay the same.
 
 ```json
-"bigquery": { "datasets": [{ "id": "analytics", "location": "US" }] }
+{
+  "version": 1,
+  "isolationMode": "projects",
+  "services": { "firestore": true, "hosting": true, "functions": true, "storage": true },
+  "runtimeSa": {
+    "idPattern": "fn-{env}",
+    "roles": ["roles/datastore.user", "roles/secretmanager.secretAccessor", "roles/storage.objectAdmin"]
+  },
+  "deploy": { "roles": ["roles/firebase.admin", "roles/iam.serviceAccountUser"] },
+  "secrets": ["STRIPE_SECRET"],
+  "secretNaming": "prefixed",
+  "auth": {
+    "providers": ["password", "google.com"],
+    "authorizedDomainPatterns": ["{projectId}.web.app", "{projectId}.firebaseapp.com"]
+  },
+  "syncUsers": { "claimKeys": [] },
+  "bigquery": { "datasets": [{ "id": "analytics", "location": "US" }] }
+}
 ```
 
-## Provision per-env IAM (scripts only)
+| Field | Required | Meaning |
+|---|---|---|
+| `isolationMode` | Yes | Must be `"projects"` |
+| `services` | No | Which Firebase services each project uses. All default to `true` |
+| `runtimeSa.idPattern` | Yes | Runtime service account id; `{env}` becomes `prod`, `qual`, … |
+| `runtimeSa.roles` | Yes | Project roles granted to the runtime service account |
+| `deploy.roles` | No | Roles your CI deploy account needs |
+| `secrets` | Yes | Secret names created in every project (may be empty) |
+| `secretNaming` | No | `"prefixed"` (`prod-NAME`, default) or `"plain"` (`NAME`) |
+| `auth.providers` | Yes | Sign-in providers to turn on |
+| `auth.authorizedDomainPatterns` | No | Authorized domains; `{projectId}` is filled in |
+| `syncUsers.claimKeys` | No | Reserved for custom claims; not used yet |
+| `bigquery.datasets` | No | Datasets created in every project; `location` defaults to `US` |
 
-Generate reviewable `gcloud` scripts for runtime SAs, Storage buckets, and secret accessors:
+Edit the skeleton, then run `provision` or `parity` again to refresh the scripts.
 
-```bash
-npx firebase-multi-env provision --project my-project --envs production,qual,cert
-bash multi-env/provision/provision.all.sh
-```
+## Security model
 
-See `templates/PROVISION.md`. Scripts do not call GCP until you run them.
-## What this package covers
+| Request from | Database | Needs `allowedEnvs`? |
+|---|---|---|
+| Public environment's origin (for example production) | That environment's database | No |
+| Gated environment's origin (for example qual) | That environment's database | Yes |
+| Localhost to a gated cloud environment | The gated database | Yes |
+| Local emulators | Emulator database | No (optional) |
 
-- Origin → environment → Firestore database routing
-- **Pinned production path** (unpinned blocked on Cloud deploys by default)
-- Gated-env allowlist claims for Functions (callable + HTTP)
-- Hardened Origin parsing (no multi-value / `null` / non-http schemes)
-- Optional Referer fallback (off by default when pinned)
-- Emulator-env leak refusal on deployed pinned functions
-- `getDbForEnv` for scripts/jobs; fail-closed `getDb` when request context is required
-- `onResolveEnv` audit hook
-- Optional HTTP ID token verification
-- Client callable + Firestore helpers (`prefixes` / `resolveFunctionId` for firebase.json `prefix`)
-- Server guards (`requireAuth`, `requireOwner`, `requireClaim`)
-- Secret Manager helpers (`createSecrets`, `secretResourceId`) — mount `secrets.params` on Functions; local `.env` aliases via `envKeys`
-- Rules templates (Firestore + Storage) + `init` / `doctor --strict`
-- ESLint plugin (`no-bare-admin-firestore`, `require-pinned-runtime`)
-- CLI grant/revoke for `allowedEnvs` (shared Auth + claims)
-- CLI `provision` — generate per-env SA / bucket / secret gcloud scripts
-- CLI `secrets set` / `secrets status` — write a skeleton secret to every env, check none are missing
-- Templates for per-env SAs, secrets, deploy isolation, project-parity checklist
+This package handles request routing and pinned deploys. It is not a cryptographic lock on Hosting, so pair it with per-environment IAM, secrets and CI.
 
-Still app-owned: Auth UI/sign-in flows, domain-specific RBAC, live IAM bindings, org policies, and full product security rules beyond the templates.
+**It protects against:** client overrides of `appEnv`, accidental dynamic database selection, ungated non-production access, the wrong origin reaching a pinned runtime, unpinned Cloud deploys, silent `getDb()` calls outside a request, emulator variables leaking into deploys, and bare Admin Firestore use.
 
-## Releasing
+**It doesn't on its own protect against:** overly broad service accounts, secrets shared across environments, weak IAM or CI, or the shared Auth and billing of databases mode. The templates from `init` cover those.
 
-Releases use [semantic-release](https://semantic-release.org/) on `main`.
+Your app still owns sign-in flows, its own roles and permissions, live IAM bindings, org policies, and security rules beyond the templates.
 
-1. npm granular token (read/write + bypass 2FA)
-2. GitHub Actions secret `NPM_SECRET` (mapped to `NPM_TOKEN` in the workflow)
-3. Conventional Commits: `fix:` patch, `feat:` minor, `BREAKING CHANGE` / `feat!:` major
+See [`SECURITY.md`](./SECURITY.md) and [`templates/THREAT_MODEL.md`](./templates/THREAT_MODEL.md). To report a vulnerability, follow [`SECURITY.md`](./SECURITY.md).
+
+## Templates
+
+`init` copies these into your repo:
+
+| Template | Covers |
+|---|---|
+| `PROJECT_PARITY.md` | Checklist for keeping environments the same |
+| `PROJECTS_ISOLATION.md` | Projects mode in depth |
+| `iam-sa-per-env.md` | One service account per environment |
+| `secrets-per-env.md` | Secret naming and access |
+| `deploy-isolation.md` | Pinned deploys and function prefixes |
+| `PROVISION.md` | Running the generated scripts |
+| `THREAT_MODEL.md` | What each control protects against |
+| `github-actions.deploy*.example.yml` | Example CI deploy workflows |
+| `*.rules.snippet` | Firestore and Storage rules, gated and public |
+
+## Contributing
+
+Issues and pull requests are welcome. See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for setup, tests and how releases work.
 
 ## License
 
-MIT
+[MIT](./LICENSE)

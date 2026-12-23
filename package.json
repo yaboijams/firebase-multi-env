@@ -121,6 +121,10 @@
     "type": "git",
     "url": "git+https://github.com/yaboijams/firebase-multi-env.git"
   },
+  "homepage": "https://github.com/yaboijams/firebase-multi-env#readme",
+  "bugs": {
+    "url": "https://github.com/yaboijams/firebase-multi-env/issues"
+  },
   "publishConfig": {
     "access": "public"
   }
