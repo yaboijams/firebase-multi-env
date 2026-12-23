@@ -390,10 +390,10 @@ describe('secretsStatus', () => {
   });
 
   it('flags envs holding the same value without returning it', () => {
-    const root = makeRepo({ secrets: ['VERTEBR_API_KEY'] });
+    const root = makeRepo({ secrets: ['SERVICE_API_KEY'] });
     const { run } = fakeGcloud(
-      new Set(['app-prod/prod-VERTEBR_API_KEY', 'app-qual/qual-VERTEBR_API_KEY']),
-      { values: { 'app-prod/prod-VERTEBR_API_KEY': 'prod-key', 'app-qual/qual-VERTEBR_API_KEY': 'prod-key' } },
+      new Set(['app-prod/prod-SERVICE_API_KEY', 'app-qual/qual-SERVICE_API_KEY']),
+      { values: { 'app-prod/prod-SERVICE_API_KEY': 'prod-key', 'app-qual/qual-SERVICE_API_KEY': 'prod-key' } },
     );
     const [row] = secretsStatus({ context: context(root), run });
     expect(row.sameValue).toEqual([['production', 'qual']]);

@@ -8,7 +8,7 @@
 
 import { mkdirSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadProjectSkeleton, resolveSaId } from './skeleton.mjs';
+import { loadProjectSkeleton, resolveSaId, valkeyInstancesForEnv } from './skeleton.mjs';
 
 /** @typedef {{
  *   name: string,
@@ -791,6 +791,10 @@ export function renderProjectEnvScript({
     );
   }
 
+  for (const instance of valkeyInstancesForEnv(skeleton, env.name)) {
+    lines.push(...renderValkeyLines(instance, env));
+  }
+
   lines.push(
     'echo ""',
     'echo "Auth providers (enable in console or Identity Toolkit API):"',
@@ -871,6 +875,7 @@ Edit \`multi-env/skeleton.json\` then re-run provision or \`parity\` to refresh 
 - Secrets (names only): ${skeleton.secrets.map((s) => `\`${s}\``).join(', ') || '(none)'}
 - Auth providers: ${skeleton.auth.providers.join(', ')}
 - BigQuery datasets: ${(skeleton.bigquery?.datasets ?? []).map((d) => `\`${d.id}\` (${d.location})`).join(', ') || '(none)'}
+- Valkey: ${(skeleton.valkey?.instances ?? []).map((i) => `\`${i.name}\` (${i.machineType}, ${i.envs ? i.envs.join(', ') : 'every env'})`).join(', ') || '(none)'}
 
 ## Run
 
@@ -960,4 +965,113 @@ export function buildProjectProvisionFiles({
   }
 
   return { files, envs, skeleton, outDir, mode: 'projects' };
+}
+
+/**
+ * Bash that sets up one Valkey instance: a small Compute Engine VM with no
+ * public address, reachable only from the project's default network (for
+ * example Cloud Run with Direct VPC egress). The password is a random secret
+ * the VM and the runtime service account can read.
+ * @param {import('./skeleton.mjs').ValkeyInstance} instance
+ * @param {{ projectId: string }} env
+ * @returns {string[]}
+ */
+export function renderValkeyLines(instance, env) {
+  const region = instance.zone.replace(/-[a-z]$/, '');
+  const [repository, tag] = instance.image.split(':');
+  const fill = (line) => line
+    .replaceAll('{{NAME}}', instance.name)
+    .replaceAll('{{ZONE}}', instance.zone)
+    .replaceAll('{{REGION}}', region)
+    .replaceAll('{{MACHINE}}', instance.machineType)
+    .replaceAll('{{SECRET}}', instance.passwordSecret)
+    .replaceAll('{{MEMORY}}', String(instance.maxMemoryMb))
+    .replaceAll('{{IMAGE}}', `${region}-docker.pkg.dev/${env.projectId}/${instance.name}-mirror/${repository}:${tag}`)
+    .replaceAll('{{REGISTRY}}', `${region}-docker.pkg.dev`);
+  return [
+    'echo "Valkey {{NAME}} ({{MACHINE}} in {{ZONE}})..."',
+    'gcloud services enable compute.googleapis.com artifactregistry.googleapis.com --project="${PROJECT_ID}"',
+    '',
+    '# The default network, with Private Google Access so the VM pulls its image without a public address.',
+    'if ! gcloud compute networks describe default --project="${PROJECT_ID}" >/dev/null 2>&1; then',
+    '  gcloud compute networks create default --project="${PROJECT_ID}" --subnet-mode=auto',
+    'fi',
+    'gcloud compute networks subnets update default --project="${PROJECT_ID}" --region="{{REGION}}" \\',
+    '  --enable-private-ip-google-access >/dev/null',
+    'VALKEY_RANGE="$(gcloud compute networks subnets describe default --project="${PROJECT_ID}" --region="{{REGION}}" --format="value(ipCidrRange)")"',
+    '',
+    '# Only addresses on the default subnet may reach Valkey.',
+    'if ! gcloud compute firewall-rules describe "{{NAME}}-valkey" --project="${PROJECT_ID}" >/dev/null 2>&1; then',
+    '  gcloud compute firewall-rules create "{{NAME}}-valkey" --project="${PROJECT_ID}" --network=default \\',
+    '    --direction=INGRESS --allow=tcp:6379 --source-ranges="${VALKEY_RANGE}" --target-tags="{{NAME}}-valkey"',
+    'fi',
+    '',
+    'if ! gcloud compute addresses describe "{{NAME}}-valkey" --project="${PROJECT_ID}" --region="{{REGION}}" >/dev/null 2>&1; then',
+    '  gcloud compute addresses create "{{NAME}}-valkey" --project="${PROJECT_ID}" --region="{{REGION}}" --subnet=default',
+    'fi',
+    'VALKEY_ADDRESS="$(gcloud compute addresses describe "{{NAME}}-valkey" --project="${PROJECT_ID}" --region="{{REGION}}" --format="value(address)")"',
+    '',
+    '# A mirror of Docker Hub in Artifact Registry, reachable through Private Google Access.',
+    'if ! gcloud artifacts repositories describe "{{NAME}}-mirror" --project="${PROJECT_ID}" --location="{{REGION}}" >/dev/null 2>&1; then',
+    '  gcloud artifacts repositories create "{{NAME}}-mirror" --project="${PROJECT_ID}" --location="{{REGION}}" \\',
+    '    --repository-format=docker --mode=remote-repository --remote-docker-repo=DOCKER-HUB',
+    'fi',
+    '',
+    'if ! gcloud secrets describe "{{SECRET}}" --project="${PROJECT_ID}" >/dev/null 2>&1; then',
+    '  openssl rand -hex 32 | tr -d "\\n" | gcloud secrets create "{{SECRET}}" --project="${PROJECT_ID}" --data-file=-',
+    'fi',
+    'gcloud secrets add-iam-policy-binding "{{SECRET}}" --project="${PROJECT_ID}" \\',
+    '  --member="serviceAccount:${SA_EMAIL}" --role="roles/secretmanager.secretAccessor" >/dev/null',
+    '',
+    '# The VM runs as its own account that can only read its password, pull its image and write logs.',
+    'VALKEY_SA="{{NAME}}-valkey@${PROJECT_ID}.iam.gserviceaccount.com"',
+    'if ! gcloud iam service-accounts describe "${VALKEY_SA}" --project="${PROJECT_ID}" >/dev/null 2>&1; then',
+    '  gcloud iam service-accounts create "{{NAME}}-valkey" --project="${PROJECT_ID}" --display-name="Valkey {{NAME}}"',
+    'fi',
+    'gcloud secrets add-iam-policy-binding "{{SECRET}}" --project="${PROJECT_ID}" \\',
+    '  --member="serviceAccount:${VALKEY_SA}" --role="roles/secretmanager.secretAccessor" >/dev/null',
+    'gcloud artifacts repositories add-iam-policy-binding "{{NAME}}-mirror" --project="${PROJECT_ID}" --location="{{REGION}}" \\',
+    '  --member="serviceAccount:${VALKEY_SA}" --role="roles/artifactregistry.reader" >/dev/null',
+    'gcloud projects add-iam-policy-binding "${PROJECT_ID}" --member="serviceAccount:${VALKEY_SA}" \\',
+    '  --role="roles/logging.logWriter" --condition=None >/dev/null',
+    '',
+    'VALKEY_STARTUP="$(mktemp)"',
+    "cat > \"${VALKEY_STARTUP}\" <<'VALKEY_STARTUP_SCRIPT'",
+    '#!/bin/bash',
+    '# Runs on every boot. Valkey keeps everything in memory and saves nothing to disk.',
+    'set -euo pipefail',
+    'META=http://metadata.google.internal/computeMetadata/v1',
+    'TOKEN="$(curl -sf -H "Metadata-Flavor: Google" "${META}/instance/service-accounts/default/token" | tr -d "\\n" | sed -E \'s/.*"access_token":"([^"]+)".*/\\1/\')"',
+    'PROJECT="$(curl -sf -H "Metadata-Flavor: Google" "${META}/project/project-id")"',
+    'PASSWORD="$(curl -sf -H "Authorization: Bearer ${TOKEN}" \\',
+    '  "https://secretmanager.googleapis.com/v1/projects/${PROJECT}/secrets/{{SECRET}}/versions/latest:access" \\',
+    '  | tr -d "\\n" | sed -E \'s/.*"data": *"([^"]+)".*/\\1/\' | base64 -d)"',
+    'mkdir -p /var/lib/valkey',
+    'chmod 700 /var/lib/valkey',
+    'printf \'requirepass %s\\nmaxmemory {{MEMORY}}mb\\nmaxmemory-policy allkeys-lru\\nsave ""\\nappendonly no\\nprotected-mode no\\n\' "${PASSWORD}" > /var/lib/valkey/valkey.conf',
+    'chown 999:999 /var/lib/valkey/valkey.conf',
+    'chmod 600 /var/lib/valkey/valkey.conf',
+    'printf \'%s\' "${TOKEN}" | docker --config /var/lib/valkey/docker login -u oauth2accesstoken --password-stdin "https://{{REGISTRY}}"',
+    'docker --config /var/lib/valkey/docker pull "{{IMAGE}}"',
+    'docker rm -f valkey >/dev/null 2>&1 || true',
+    'docker run -d --name valkey --restart=always --network=host \\',
+    '  -v /var/lib/valkey/valkey.conf:/etc/valkey/valkey.conf:ro "{{IMAGE}}" valkey-server /etc/valkey/valkey.conf',
+    'VALKEY_STARTUP_SCRIPT',
+    '',
+    'if gcloud compute instances describe "{{NAME}}-valkey" --project="${PROJECT_ID}" --zone="{{ZONE}}" >/dev/null 2>&1; then',
+    '  gcloud compute instances add-metadata "{{NAME}}-valkey" --project="${PROJECT_ID}" --zone="{{ZONE}}" \\',
+    '    --metadata-from-file=startup-script="${VALKEY_STARTUP}" >/dev/null',
+    '  echo "VM {{NAME}}-valkey already exists; its startup script is updated and runs on the next restart"',
+    'else',
+    '  gcloud compute instances create "{{NAME}}-valkey" --project="${PROJECT_ID}" --zone="{{ZONE}}" \\',
+    '    --machine-type="{{MACHINE}}" --image-family=cos-stable --image-project=cos-cloud \\',
+    '    --boot-disk-type=pd-standard --boot-disk-size=10GB --no-address --private-network-ip="${VALKEY_ADDRESS}" \\',
+    '    --subnet=default --tags="{{NAME}}-valkey" --service-account="${VALKEY_SA}" --scopes=cloud-platform \\',
+    '    --shielded-secure-boot --metadata=google-logging-enabled=true \\',
+    '    --metadata-from-file=startup-script="${VALKEY_STARTUP}"',
+    'fi',
+    'rm -f "${VALKEY_STARTUP}"',
+    'echo "Valkey {{NAME}}: ${VALKEY_ADDRESS}:6379, password in secret {{SECRET}}"',
+    '',
+  ].map(fill);
 }
