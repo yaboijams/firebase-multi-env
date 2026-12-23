@@ -195,6 +195,7 @@ describe('skeleton valkey', () => {
     expect(prod).toContain('gcloud secrets create "VALKEY_PASSWORD"');
     expect(prod).toContain('us-central1-docker.pkg.dev/app-prod/limits-mirror/valkey/valkey:9.2.2');
     expect(prod).toContain('maxmemory 128mb');
+    expect(prod).toContain('iptables -w -A INPUT -p tcp --dport 6379 -j ACCEPT');
     const readme = result.files.find((f) => f.path.endsWith('README.md'))?.content ?? '';
     expect(readme).toContain('`limits` (e2-micro, production)');
     const all = buildProjectProvisionFiles({
