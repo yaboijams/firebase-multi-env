@@ -148,6 +148,65 @@ describe('skeleton bigquery', () => {
   });
 });
 
+describe('skeleton valkey', () => {
+  const withInstances = (instances: unknown, extra: Record<string, unknown> = {}) =>
+    validateProjectSkeleton({ ...defaultProjectSkeleton(), ...extra, valkey: { instances } });
+
+  it('defaults to no instances, and fills in an instance from its name', () => {
+    expect(validateProjectSkeleton(defaultProjectSkeleton()).valkey).toEqual({ instances: [] });
+    expect(withInstances([{ name: 'limits' }]).valkey?.instances[0]).toEqual({
+      name: 'limits',
+      envs: null,
+      zone: 'us-central1-a',
+      machineType: 'e2-micro',
+      image: 'valkey/valkey:9.2.2',
+      maxMemoryMb: 256,
+      passwordSecret: 'LIMITS_PASSWORD',
+    });
+  });
+
+  it('rejects bad instances', () => {
+    expect(() => validateProjectSkeleton({ ...defaultProjectSkeleton(), valkey: {} })).toThrow(/instances must be an array/);
+    expect(() => withInstances([{ name: 'Limits' }])).toThrow(/not a valid name/);
+    expect(() => withInstances([{ name: 'a' }, { name: 'a' }])).toThrow(/listed twice/);
+    expect(() => withInstances([{ name: 'a', zone: 'us-central1' }])).toThrow(/invalid zone/);
+    expect(() => withInstances([{ name: 'a', image: 'valkey' }])).toThrow(/invalid image/);
+    expect(() => withInstances([{ name: 'a', maxMemoryMb: 8 }])).toThrow(/maxMemoryMb/);
+    expect(() => withInstances([{ name: 'a', envs: [] }])).toThrow(/envs must be a non-empty array/);
+    expect(() => withInstances([{ name: 'a' }], { secrets: ['A_PASSWORD'] })).toThrow(/made by valkey/);
+  });
+
+  it('provisions an instance only in the envs it lists', () => {
+    const skeleton = withInstances([
+      { name: 'limits', envs: ['production'], passwordSecret: 'VALKEY_PASSWORD', maxMemoryMb: 128 },
+    ]);
+    const result = buildProjectProvisionFiles({
+      envsRaw: 'production:app-prod,qual:app-qual',
+      printOnly: true,
+      skeleton,
+    });
+    const prod = result.files.find((f) => f.path.endsWith('provision.production.sh'))?.content ?? '';
+    const qual = result.files.find((f) => f.path.endsWith('provision.qual.sh'))?.content ?? '';
+    expect(qual).not.toContain('valkey');
+    expect(prod).toContain('gcloud compute instances create "limits-valkey"');
+    expect(prod).toContain('--machine-type="e2-micro"');
+    expect(prod).toContain('--no-address');
+    expect(prod).toContain('--allow=tcp:6379 --source-ranges="${VALKEY_RANGE}"');
+    expect(prod).toContain('gcloud secrets create "VALKEY_PASSWORD"');
+    expect(prod).toContain('us-central1-docker.pkg.dev/app-prod/limits-mirror/valkey/valkey:9.2.2');
+    expect(prod).toContain('maxmemory 128mb');
+    const readme = result.files.find((f) => f.path.endsWith('README.md'))?.content ?? '';
+    expect(readme).toContain('`limits` (e2-micro, production)');
+    const all = buildProjectProvisionFiles({
+      envsRaw: 'qual:app-qual',
+      printOnly: true,
+      skeleton: withInstances([{ name: 'limits' }]),
+    });
+    expect(all.files[0]?.content).toContain('limits-valkey');
+    expect(all.files.find((f) => f.path.endsWith('README.md'))?.content).toContain('every env');
+  });
+});
+
 describe('parity', () => {
   it('parses parity args and builds iam scripts', () => {
     const opts = parseParityArgs([

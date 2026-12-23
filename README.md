@@ -20,6 +20,7 @@ Run production, qual, cert and any other environments of a Firebase app without 
   - [Secrets](#secrets)
   - [Scripts and background jobs](#scripts-and-background-jobs)
   - [BigQuery datasets](#bigquery-datasets)
+  - [Valkey](#valkey)
   - [ESLint rules](#eslint-rules)
   - [Firebase setup for databases mode](#firebase-setup-for-databases-mode)
 - [CLI reference](#cli-reference)
@@ -35,7 +36,7 @@ Run production, qual, cert and any other environments of a Firebase app without 
 - **Pinned deploys:** each deploy serves exactly one environment; unpinned config is refused on Cloud.
 - **Gated environments:** non-production environments need an `allowedEnvs` claim (databases mode) or a user in that project (projects mode).
 - **Secrets:** per-environment Secret Manager secrets, set for every environment in one command.
-- **Provisioning:** reviewable `gcloud` scripts for projects, service accounts, IAM roles, buckets, secrets and BigQuery datasets.
+- **Provisioning:** reviewable `gcloud` scripts for projects, service accounts, IAM roles, buckets, secrets, BigQuery datasets and small Valkey servers.
 - **Guardrails:** ESLint rules and `doctor --strict` catch bare Admin Firestore use and unpinned runtimes.
 - **Clients:** callable and Firestore helpers for web apps, and token checks for native apps.
 
@@ -275,6 +276,33 @@ In projects mode, list the datasets every environment needs in the skeleton:
 
 `provision` then turns on the BigQuery API and creates each missing dataset in every project. `location` defaults to `US`. Add the roles your runtime needs, such as `roles/bigquery.jobUser` and `roles/bigquery.dataEditor`, to `runtimeSa.roles`. Create tables from your app's own tooling, since their columns follow your code.
 
+### Valkey
+
+In projects mode, the skeleton can add a small [Valkey](https://valkey.io) server to a project, for shared counters such as rate limits:
+
+```json
+"valkey": { "instances": [{ "name": "limits", "envs": ["production"] }] }
+```
+
+`provision` then creates, in each listed environment (every environment when `envs` is left out):
+
+- a Compute Engine VM named `limits-valkey`, with no public address, running Valkey in memory only, so nothing is saved to disk;
+- a firewall rule that lets only the `default` subnet reach port 6379, and a fixed internal address;
+- a random password in Secret Manager (`LIMITS_PASSWORD` by default), readable by the VM and the runtime service account;
+- a Docker Hub mirror in Artifact Registry, which the VM pulls Valkey from through Private Google Access.
+
+Cloud Run reaches it with Direct VPC egress (`--network=default --subnet=default --vpc-egress=private-ranges-only`). The script prints the address at the end.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `name` | required | Prefix for every resource; lowercase letters, digits and dashes |
+| `envs` | every env | Environments that get the instance |
+| `zone` | `us-central1-a` | Where the VM runs |
+| `machineType` | `e2-micro` | VM size. One e2-micro in some US regions is in Compute Engine's free tier |
+| `image` | `valkey/valkey:9.2.2` | Docker Hub image, pinned to a version |
+| `maxMemoryMb` | `256` | Memory Valkey may use; the oldest keys go first when full |
+| `passwordSecret` | `NAME_PASSWORD` | Secret holding the password. Don't also list it in `secrets` |
+
 ### ESLint rules
 
 ```js
@@ -402,6 +430,7 @@ Projects mode reads `multi-env/skeleton.json`, which `init --mode projects` crea
 | `auth.authorizedDomainPatterns` | No | Authorized domains; `{projectId}` is filled in |
 | `syncUsers.claimKeys` | No | Reserved for custom claims; not used yet |
 | `bigquery.datasets` | No | Datasets created in every project; `location` defaults to `US` |
+| `valkey.instances` | No | Small Valkey servers; see [Valkey](#valkey) |
 
 Edit the skeleton, then run `provision` or `parity` again to refresh the scripts.
 
