@@ -1053,6 +1053,8 @@ export function renderValkeyLines(instance, env) {
     'chmod 600 /var/lib/valkey/valkey.conf',
     'printf \'%s\' "${TOKEN}" | docker --config /var/lib/valkey/docker login -u oauth2accesstoken --password-stdin "https://{{REGISTRY}}"',
     'docker --config /var/lib/valkey/docker pull "{{IMAGE}}"',
+    '# Container-Optimized OS drops incoming traffic except SSH; the VPC firewall still limits who can reach 6379.',
+    'iptables -w -C INPUT -p tcp --dport 6379 -j ACCEPT 2>/dev/null || iptables -w -A INPUT -p tcp --dport 6379 -j ACCEPT',
     'docker rm -f valkey >/dev/null 2>&1 || true',
     'docker run -d --name valkey --restart=always --network=host \\',
     '  -v /var/lib/valkey/valkey.conf:/etc/valkey/valkey.conf:ro "{{IMAGE}}" valkey-server /etc/valkey/valkey.conf',
