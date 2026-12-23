@@ -677,8 +677,14 @@ export function renderProjectEnvScript({
 
     if (billingAccount) {
       lines.push(
-        'echo "Linking billing account ${BILLING_ACCOUNT}..."',
-        'gcloud billing projects link "${PROJECT_ID}" --billing-account="${BILLING_ACCOUNT}" >/dev/null',
+        '# Re-linking an already linked project counts against the billing account\'s project quota.',
+        'CURRENT_BILLING="$(gcloud billing projects describe "${PROJECT_ID}" --format="value(billingAccountName)" 2>/dev/null || true)"',
+        'if [ "${CURRENT_BILLING}" = "billingAccounts/${BILLING_ACCOUNT}" ]; then',
+        '  echo "Billing account ${BILLING_ACCOUNT} already linked"',
+        'else',
+        '  echo "Linking billing account ${BILLING_ACCOUNT}..."',
+        '  gcloud billing projects link "${PROJECT_ID}" --billing-account="${BILLING_ACCOUNT}" >/dev/null',
+        'fi',
         '',
       );
     } else {
