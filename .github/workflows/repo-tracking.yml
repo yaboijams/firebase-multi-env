@@ -1,4 +1,4 @@
-# Reports last touch + published version to the web-portfolio store.
+# Reports the last push and published version to the maintainer's project tracker.
 name: Report last touch
 
 on:
@@ -29,6 +29,6 @@ jobs:
         with:
           project-id: firebase-multi-env
           mode: http
-          http-url: https://us-central1-web-portfolio-37083.cloudfunctions.net/repoTracking
+          http-url: ${{ secrets.REPO_TRACKING_URL }}
           secret: ${{ secrets.REPO_TRACKING_SECRET }}
           version: ${{ steps.ver.outputs.version }}
