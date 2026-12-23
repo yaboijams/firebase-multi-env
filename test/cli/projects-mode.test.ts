@@ -97,6 +97,51 @@ describe('projects provision', () => {
     expect(skipped.files[0]?.content).toContain('createProject=false');
     expect(skipped.files[0]?.content).not.toContain('firebase projects:create');
   });
+
+  it('turns on BigQuery and creates each dataset when the skeleton lists datasets', () => {
+    const skeleton = validateProjectSkeleton({
+      ...defaultProjectSkeleton(),
+      bigquery: { datasets: [{ id: 'analytics', location: 'us-central1' }, 'traces'] },
+    });
+    const result = buildProjectProvisionFiles({ envsRaw: 'qual:app-qual', printOnly: true, skeleton });
+    const script = result.files[0]?.content ?? '';
+    expect(script).toContain('gcloud services enable bigquery.googleapis.com --project="${PROJECT_ID}"');
+    expect(script).toContain('DATASET="${PROJECT_ID}:analytics"');
+    expect(script).toContain('bq --project_id="${PROJECT_ID}" --location="us-central1" mk --dataset "${DATASET}"');
+    expect(script).toContain('bq --project_id="${PROJECT_ID}" --location="US" mk --dataset "${DATASET}"');
+    const readme = result.files.find((f) => f.path.endsWith('README.md'))?.content ?? '';
+    expect(readme).toContain('`analytics` (us-central1), `traces` (US)');
+  });
+
+  it('leaves BigQuery out when the skeleton lists no datasets', () => {
+    const result = buildProjectProvisionFiles({
+      envsRaw: 'qual:app-qual',
+      printOnly: true,
+      skeleton: validateProjectSkeleton(defaultProjectSkeleton()),
+    });
+    expect(result.files[0]?.content).not.toContain('bigquery');
+  });
+});
+
+describe('skeleton bigquery', () => {
+  const withDatasets = (datasets: unknown) =>
+    validateProjectSkeleton({ ...defaultProjectSkeleton(), bigquery: { datasets } });
+
+  it('defaults to no datasets', () => {
+    expect(validateProjectSkeleton(defaultProjectSkeleton()).bigquery).toEqual({ datasets: [] });
+  });
+
+  it('rejects a bigquery block without a datasets list', () => {
+    expect(() =>
+      validateProjectSkeleton({ ...defaultProjectSkeleton(), bigquery: {} }),
+    ).toThrow(/datasets must be an array/);
+  });
+
+  it('rejects invalid, repeated or badly located datasets', () => {
+    expect(() => withDatasets(['bad-name'])).toThrow(/not a valid dataset id/);
+    expect(() => withDatasets(['analytics', { id: 'analytics' }])).toThrow(/listed twice/);
+    expect(() => withDatasets([{ id: 'analytics', location: 'us central' }])).toThrow(/invalid location/);
+  });
 });
 
 describe('parity', () => {

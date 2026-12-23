@@ -356,6 +356,12 @@ npx firebase-multi-env sync-users --emails you@email.com --envs qual:my-app-qual
 
 Edit `multi-env/skeleton.json` then re-run `parity` when the shared shape changes. See `templates/PROJECTS_ISOLATION.md`.
 
+To give every env the same BigQuery datasets, list them in the skeleton. Provision turns on BigQuery and creates each dataset that is missing (`location` defaults to `US`). Tables stay with your app, since their columns change with your code. Put the BigQuery roles the runtime needs, such as `roles/bigquery.jobUser` and `roles/bigquery.dataEditor`, in `runtimeSa.roles`.
+
+```json
+"bigquery": { "datasets": [{ "id": "analytics", "location": "US" }] }
+```
+
 ## Provision per-env IAM (scripts only)
 
 Generate reviewable `gcloud` scripts for runtime SAs, Storage buckets, and secret accessors:
