@@ -16,7 +16,46 @@ import { join } from 'node:path';
  *   secretNaming?: 'prefixed' | 'plain',
  *   auth: { providers: string[], authorizedDomainPatterns?: string[] },
  *   syncUsers?: { claimKeys?: string[] },
+ *   bigquery?: { datasets: BigQueryDataset[] },
  * }} ProjectSkeleton */
+
+/** @typedef {{ id: string, location: string }} BigQueryDataset */
+
+/** BigQuery dataset ids: letters, digits and underscores, up to 1024 characters. */
+const DATASET_ID = /^[A-Za-z0-9_]{1,1024}$/;
+
+/** Default dataset location when the skeleton leaves it out. */
+export const DEFAULT_DATASET_LOCATION = 'US';
+
+/**
+ * @param {unknown} raw
+ * @returns {{ datasets: BigQueryDataset[] }}
+ */
+function validateBigQuery(raw) {
+  if (raw === undefined) return { datasets: [] };
+  if (!raw || typeof raw !== 'object' || !Array.isArray(/** @type {any} */ (raw).datasets)) {
+    throw new Error('skeleton.bigquery.datasets must be an array');
+  }
+  const seen = new Set();
+  const datasets = /** @type {any} */ (raw).datasets.map((entry) => {
+    const id = typeof entry === 'string' ? entry.trim() : String(entry?.id ?? '').trim();
+    if (!DATASET_ID.test(id)) {
+      throw new Error(`skeleton.bigquery.datasets: "${id}" is not a valid dataset id (letters, digits, underscores)`);
+    }
+    if (seen.has(id)) {
+      throw new Error(`skeleton.bigquery.datasets: "${id}" is listed twice`);
+    }
+    seen.add(id);
+    const location = typeof entry === 'object' && entry?.location !== undefined
+      ? String(entry.location).trim()
+      : DEFAULT_DATASET_LOCATION;
+    if (!/^[A-Za-z0-9-]+$/.test(location)) {
+      throw new Error(`skeleton.bigquery.datasets: "${id}" has an invalid location`);
+    }
+    return { id, location };
+  });
+  return { datasets };
+}
 
 export const DEFAULT_SKELETON_PATH = 'multi-env/skeleton.json';
 
@@ -135,6 +174,7 @@ export function validateProjectSkeleton(raw) {
         ? obj.syncUsers.claimKeys.map((k) => String(k).trim()).filter(Boolean)
         : [],
     },
+    bigquery: validateBigQuery(obj.bigquery),
   };
 }
 
@@ -186,5 +226,6 @@ export function summarizeSkeleton(skeleton) {
     runtimeRoles: skeleton.runtimeSa.roles,
     secrets: skeleton.secrets,
     authProviders: skeleton.auth.providers,
+    bigqueryDatasets: (skeleton.bigquery?.datasets ?? []).map((d) => d.id),
   };
 }

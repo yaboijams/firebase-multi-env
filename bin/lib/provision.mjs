@@ -721,6 +721,26 @@ export function renderProjectEnvScript({
     );
   }
 
+  const datasets = skeleton.bigquery?.datasets ?? [];
+  if (datasets.length > 0) {
+    lines.push(
+      'echo "Turning on BigQuery..."',
+      'gcloud services enable bigquery.googleapis.com --project="${PROJECT_ID}"',
+      '',
+    );
+    for (const dataset of datasets) {
+      lines.push(
+        `DATASET="\${PROJECT_ID}:${dataset.id}"`,
+        'if bq --project_id="${PROJECT_ID}" show --dataset "${DATASET}" >/dev/null 2>&1; then',
+        '  echo "Dataset ${DATASET} already exists"',
+        'else',
+        `  bq --project_id="\${PROJECT_ID}" --location="${dataset.location}" mk --dataset "\${DATASET}"`,
+        'fi',
+        '',
+      );
+    }
+  }
+
   lines.push(
     'if gcloud iam service-accounts describe "${SA_EMAIL}" --project="${PROJECT_ID}" >/dev/null 2>&1; then',
     '  echo "SA ${SA_EMAIL} already exists"',
@@ -844,6 +864,7 @@ Edit \`multi-env/skeleton.json\` then re-run provision or \`parity\` to refresh 
 - Runtime roles: ${skeleton.runtimeSa.roles.map((r) => `\`${r}\``).join(', ')}
 - Secrets (names only): ${skeleton.secrets.map((s) => `\`${s}\``).join(', ') || '(none)'}
 - Auth providers: ${skeleton.auth.providers.join(', ')}
+- BigQuery datasets: ${(skeleton.bigquery?.datasets ?? []).map((d) => `\`${d.id}\` (${d.location})`).join(', ') || '(none)'}
 
 ## Run
 
